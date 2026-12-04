@@ -53,8 +53,9 @@ export async function proxy(request) {
 
     if (isStatic) return NextResponse.next();
 
-    const session = request.cookies.get("acu_session");
-    const sessionId = session?.value ?? null;
+    const cookieId = request.cookies.get("acu_session")?.value ?? null;
+    const bearer = request.headers.get("authorization")?.match(/^Bearer\s+(\S+)/i)?.[1] || null;
+    const sessionId = cookieId || bearer;
     console.log(`[Middleware] ${request.method} ${pathname} | acu_session=${sessionId ?? "(none)"}`);
 
     const forceSignIn =
@@ -92,6 +93,9 @@ export async function proxy(request) {
     }
 
     if (!sessionId) {
+        if (pathname.startsWith("/api/")) {
+            return NextResponse.json({ success: false, message: "Sign in required." }, { status: 401 });
+        }
         console.log(`[Middleware] No session — redirecting ${pathname} → /signin`);
         return redirectTo(request, "/signin");
     }
@@ -102,7 +106,7 @@ export async function proxy(request) {
         if (pathname.startsWith("/api/")) {
             return clearSessionCookie(
                 request,
-                NextResponse.json({ message: "Unauthorized" }, { status: 401 })
+                NextResponse.json({ success: false, message: "Unauthorized" }, { status: 401 })
             );
         }
         return clearSessionCookie(request, redirectTo(request, "/signin"));

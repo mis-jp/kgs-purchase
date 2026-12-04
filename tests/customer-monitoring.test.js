@@ -1,0 +1,97 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { buildCustomerMonitoring, QUIET_AFTER_DAYS, branchFromSalesOrderNumber, isOwnBranchCustomer } from "../lib/customer-monitoring.js";
+import { pathAllowedForUser } from "../lib/module-access.js";
+
+test("completed orders roll up by customer, type, and quiet recency", () => {
+    const report = buildCustomerMonitoring([
+        { orderType: "SO", customerId: "ACME", date: "2026-11-01", orderTotal: 1000, orderedQty: 4 },
+        { orderType: "SO", customerId: "ACME", date: "2026-08-01", orderTotal: 500, orderedQty: 2 },
+        { orderType: "CM", customerId: "OLD", date: "2026-06-01", orderTotal: 200, orderedQty: 1 },
+    ], {
+        ACME: { customerName: "Acme Trading", customerStatus: "Active" },
+    }, "2026-11-26");
+
+    assert.equal(report.metrics.orders, 3);
+    assert.equal(report.metrics.customers, 2);
+    assert.equal(report.metrics.orderTotal, 1700);
+    assert.equal(report.customers[0].customerId, "ACME");
+    assert.equal(report.customers[0].customerName, "Acme Trading");
+    assert.equal(report.customers[0].orders, 2);
+    assert.equal(report.customers[0].averageOrder, 750);
+    assert.equal(report.customers[0].lastOrderDate, "2026-11-01");
+    assert.equal(report.customers[0].quiet, false);
+    assert.equal(report.quietCustomers.length, 1);
+    assert.equal(report.quietCustomers[0].customerId, "OLD");
+    assert.ok(report.quietCustomers[0].daysSinceLastOrder >= QUIET_AFTER_DAYS);
+    assert.deepEqual(report.orderTypes.map((row) => row.orderType), ["SO", "CM"]);
+});
+
+test("branch portions add back to the order and a selection does not double count", () => {
+    const orders = [{
+        orderType: "SO",
+        orderNbr: "1",
+        customerId: "ACME",
+        date: "2026-03-02",
+        orderTotal: 1000,
+        allocations: [
+            { branchId: "MANILA", amount: 600, qty: 2 },
+            { branchId: "CDO", amount: 400, qty: 1 },
+        ],
+    }, {
+        orderType: "SO",
+        orderNbr: "2",
+        customerId: "ACME",
+        date: "2026-01-15",
+        orderTotal: 250,
+        allocations: [{ branchId: "MANILA", amount: 250, qty: 1 }],
+    }];
+    const all = buildCustomerMonitoring(orders, {}, "2026-11-26", { year: 2026 });
+    assert.equal(all.metrics.orderTotal, 1250);
+    assert.equal(all.metrics.orders, 2);
+    assert.equal(all.branches.find((row) => row.branchId === "MANILA").orderTotal, 850);
+    assert.equal(all.branches.find((row) => row.branchId === "CDO").orderTotal, 400);
+    assert.equal(all.months[0].orderTotal, 250);
+    assert.equal(all.months[2].orderTotal, 1000);
+    assert.equal(all.months.length, 12);
+
+    const manila = buildCustomerMonitoring(orders, {}, "2026-11-26", { year: 2026, branchIds: ["manila"] });
+    assert.equal(manila.metrics.orderTotal, 850);
+    assert.equal(manila.metrics.orders, 2);
+    assert.equal(manila.orders[0].amount + manila.orders[1].amount, 850);
+
+    const both = buildCustomerMonitoring(orders, {}, "2026-11-26", { year: 2026, branchIds: ["MANILA", "CDO"] });
+    assert.equal(both.metrics.orderTotal, 1250);
+});
+
+test("branch accounts are not listed as customers", () => {
+    assert.equal(isOwnBranchCustomer({ customerName: "WARAYNON TACTICAL SUPPLY" }), true);
+    assert.equal(isOwnBranchCustomer({ customerName: "Main" }), true);
+    assert.equal(isOwnBranchCustomer({ customerName: "Kelin Graphics System Corp (MNL)" }), true);
+    assert.equal(isOwnBranchCustomer({ customerName: "Kelin ECommerce" }), true);
+    assert.equal(isOwnBranchCustomer({ customerName: "Acme Trading" }), false);
+
+    const report = buildCustomerMonitoring([
+        { orderType: "SO", customerId: "TAC00617", customerName: "WARAYNON TACTICAL SUPPLY", date: "2026-10-23", orderTotal: 400, orderedQty: 1, branchId: "TAC" },
+        { orderType: "SO", customerId: "ACME", customerName: "Acme Trading", date: "2026-10-01", orderTotal: 100, orderedQty: 1, branchId: "TAC" },
+    ], {}, "2026-11-26");
+
+    assert.equal(report.metrics.orders, 2);
+    assert.equal(report.metrics.orderTotal, 500);
+    assert.equal(report.metrics.customers, 1);
+    assert.deepEqual(report.customers.map((row) => row.customerId), ["ACME"]);
+    assert.equal(report.branches.find((row) => row.branchId === "TAC").customers, 1);
+});
+
+test("sales order number series is the branch", () => {
+    assert.equal(branchFromSalesOrderNumber("BCD2600001"), "BCD");
+    assert.equal(branchFromSalesOrderNumber("000001"), "UNASSIGNED");
+});
+
+test("customer monitoring is its own module", () => {
+    const user = { role: "user", allowedModules: ["customer-monitoring"] };
+    assert.equal(pathAllowedForUser(user, "/customer-monitoring"), true);
+    assert.equal(pathAllowedForUser(user, "/api/customer-monitoring"), true);
+    assert.equal(pathAllowedForUser(user, "/api/mobile/customer-monitoring/notifications"), true);
+    assert.equal(pathAllowedForUser(user, "/sales"), false);
+});
