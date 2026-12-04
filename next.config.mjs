@@ -1,8 +1,14 @@
+import path from "path";
+import { fileURLToPath } from "url";
+
 /** @type {import('next').NextConfig} */
 const basePath = process.env.NEXT_PUBLIC_BASE_PATH || "";
+const projectRoot = path.dirname(fileURLToPath(import.meta.url));
 
 const nextConfig = {
   basePath,
+  // A package-lock.json in the user profile was making Next treat C:\Users\PC as the app root.
+  outputFileTracingRoot: projectRoot,
 
   // Staged CI builds use NEXT_DIST_DIR=.next-incoming. Dev uses .next-dev so
   // `next dev` never locks the live production `.next` folder (which breaks activate).
