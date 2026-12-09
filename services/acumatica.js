@@ -11,8 +11,9 @@ import {
     isExcludedLocationAlias,
     isWarehouseLikeAlias,
 } from "@/lib/companies";
-import { busyRetryDelayMs, isAcumaticaUnauthorized } from "@/lib/acumatica-retry";
+import { busyRetryDelayMs, isAcumaticaLoginLimit, isAcumaticaUnauthorized } from "@/lib/acumatica-retry";
 import { acumaticaList } from "@/lib/vendor-sync";
+import { isFullPoLineSnapshot, mapAcumaticaPoDetailLines } from "@/lib/po-detail-sync";
 // acumaticaList: Acumatica sometimes returns a bare array, sometimes { value: [...] }.
 const ACU_BASE = `${process.env.ACUMATICA_BASE_URL}/entity/Default/20.200.001`;
 
@@ -364,53 +365,27 @@ export function extractWarehouseLevelsFromSummary(
     return levels;
 }
 
-/** Extract PO detail lines from an Acumatica PurchaseOrder record */
-const extractPoDetails = (po) => {
-    let details =
-        po?.Details ||
-        po?.details ||
-        po?.Transactions ||
-        po?.transactions ||
-        po?.PurchaseOrderDetails ||
-        [];
-    if (details && !Array.isArray(details) && details.value) details = details.value;
-    return Array.isArray(details) ? details : [];
-};
-
-/** Map a single Acumatica PO detail line to the flattened UI model */
-const mapPoLine = (line) => {
-    const qty = parseFloat(getAny(line, "OrderQty", "Qty", "Quantity") || 0);
-    const unitCost = parseFloat(getAny(line, "UnitCost", "CuryUnitCost") || 0);
-    let extCost = parseFloat(getAny(line, "ExtendedCost", "LineAmount", "Amount", "CuryExtCost") || 0);
-    if (!extCost && qty && unitCost) extCost = qty * unitCost;
-    const warehouseId = String(
-        getAny(line, "WarehouseID", "SiteID", "DestinationWarehouseID") ||
-        getAny(line, "BranchID", "Branch") ||
-        ""
-    ).trim();
-
-    return {
-        inventoryId: getF(line, "InventoryID"),
-        description: getAny(line, "LineDescription", "Description", "TransactionDescription"),
-        qty,
-        uom: getF(line, "UOM"),
-        extCost,
-        warehouseId,
-        branchId: warehouseId,
-    };
-};
-
 /** Map a PurchaseOrder header + lines to the API response shape */
 const mapPurchaseOrder = (po) => {
     const headerBranch = String(
         getAny(po, "BranchID", "Branch", "DestinationBranchID", "ShipToBranch") || ""
     ).trim();
-    const lines = extractPoDetails(po).map((line) => {
-        const mapped = mapPoLine(line);
-        // Do not copy document header Branch onto lines — that is often MAIN for all
-        // company POs and would mis-attribute branch warehouse receipts as MAIN.
-        return mapped;
-    });
+    const orderNbr = getF(po, "OrderNbr");
+    const snap = mapAcumaticaPoDetailLines(po, orderNbr);
+    // Do not copy document header Branch onto lines — that is often MAIN for all
+    // company POs and would mis-attribute branch warehouse receipts as MAIN.
+    const lines = snap.lines.map((line) => ({
+        lineNbr: line.line_nbr,
+        inventoryId: line.inventory_id,
+        description: line.description,
+        qty: line.qty,
+        receivedQty: line.received_qty,
+        lineCompleted: Boolean(line.line_completed),
+        uom: line.uom,
+        extCost: line.ext_cost,
+        warehouseId: line.warehouse_id || "",
+        branchId: line.branch_id || "",
+    }));
     return {
         orderNbr: getF(po, "OrderNbr"),
         orderType: getF(po, "OrderType"),
@@ -425,6 +400,7 @@ const mapPurchaseOrder = (po) => {
         totalAmount: parseFloat(getF(po, "OrderTotal") || 0),
         branchId: headerBranch || lines.find((l) => l.warehouseId)?.warehouseId || "",
         lines,
+        linesComplete: isFullPoLineSnapshot(snap),
     };
 };
 
@@ -508,7 +484,15 @@ export const AcumaticaService = {
                     headers: { "Accept": "application/json", "User-Agent": "Mozilla/5.0", ...authHeaders, ...options.headers },
                     cache: 'no-store',
                 });
-                if (res.status === 401) throw new Error("Unauthorized");
+                if (res.status === 401) {
+                    const raw = await res.text().catch(() => "");
+                    if (isAcumaticaLoginLimit(raw)) {
+                        throw new Error(
+                            "Acumatica API Login Limit reached. Please wait for an existing API session to expire."
+                        );
+                    }
+                    throw new Error("Unauthorized");
+                }
                 if (res.ok) return res;
 
                 // Try to get detailed error from body

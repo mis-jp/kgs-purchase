@@ -141,7 +141,8 @@
     display: flex;
     flex-direction: column;
     gap: 0.35rem;
-    max-height: 62vh;
+    /* Five rows, then Load more sits under the list so it is visible without scrolling. */
+    max-height: calc(5 * 3.45rem + 4 * 0.35rem);
     overflow-y: auto;
     padding-right: 0.15rem;
 }
@@ -151,6 +152,8 @@
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
     gap: 0.55rem;
+    box-sizing: border-box;
+    min-height: 3.45rem;
     padding: 0.5rem 0.6rem;
     border: 1px solid var(--border-light);
     border-radius: var(--radius-md);
@@ -629,7 +632,6 @@
         grid-template-columns: minmax(0, 1fr);
     }
 
-    .pl-pick-scroll,
     .pl-table-wrap {
         max-height: none;
     }

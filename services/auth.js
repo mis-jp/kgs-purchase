@@ -1,4 +1,5 @@
 import { getAcumaticaBaseUrl } from "@/lib/acumatica-env";
+import { classifyAcumaticaAuthFailure } from "@/lib/acumatica-retry";
 
 // Bypasses 'CERT_HAS_EXPIRED' error for Acumatica connections
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
@@ -102,12 +103,19 @@ export const AuthService = {
         return [];
     },
 
-    async logout(cookie) {
+    async logout(credential) {
+        if (!credential || credential === "__bypass__") return true;
+        const headers = { ...COMMON_HEADERS };
+        if (typeof credential === "string" && credential.startsWith("__bearer__")) {
+            headers.Authorization = `Bearer ${credential.slice("__bearer__".length)}`;
+        } else {
+            headers.Cookie = credential;
+        }
         try {
             const { logoutUrl } = authUrls();
             await fetch(logoutUrl, {
                 method: "POST",
-                headers: { ...COMMON_HEADERS, Cookie: cookie },
+                headers,
             });
         } catch { /* ignore */ }
         return true;
@@ -172,7 +180,9 @@ export const AuthService = {
             });
 
             if (res.status === 401 || res.status === 403) {
-                return { ok: false, reason: "acumatica_expired", status: res.status, source: "acumatica" };
+                const raw = await res.text().catch(() => "");
+                const reason = classifyAcumaticaAuthFailure(res.status, raw) || "acumatica_expired";
+                return { ok: false, reason, status: res.status, source: "acumatica" };
             }
 
             // Transient ERP errors should not force logout

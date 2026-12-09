@@ -674,7 +674,12 @@ export const MySqlService = {
                 // with vendor-name searches and buries the real vendor POs under unrelated orders.
                 const like = `%${search}%`;
                 whereClauses.push(`(
-                    h.order_nbr LIKE ? OR h.vendor_id LIKE ? OR h.vendor_name LIKE ? OR v.vendor_name LIKE ?
+                    h.order_nbr LIKE ? OR h.vendor_id LIKE ? OR h.vendor_name LIKE ?
+                    OR EXISTS (
+                        SELECT 1 FROM vendors vs
+                        WHERE vs.vendor_id COLLATE utf8mb4_unicode_ci = h.vendor_id COLLATE utf8mb4_unicode_ci
+                          AND vs.vendor_name LIKE ?
+                    )
                     OR EXISTS (
                         SELECT 1 FROM purchase_order_details d
                         WHERE d.order_nbr COLLATE utf8mb4_unicode_ci = h.order_nbr COLLATE utf8mb4_unicode_ci
@@ -751,7 +756,15 @@ export const MySqlService = {
                     `SELECT 
                         h.order_nbr as orderNbr,
                         h.vendor_id as vendorId,
-                        COALESCE(NULLIF(TRIM(h.vendor_name), ''), v.vendor_name, h.vendor_id) as vendorName,
+                        COALESCE(
+                            NULLIF(TRIM(h.vendor_name), ''),
+                            (
+                                SELECT vs.vendor_name FROM vendors vs
+                                WHERE vs.vendor_id COLLATE utf8mb4_unicode_ci = h.vendor_id COLLATE utf8mb4_unicode_ci
+                                LIMIT 1
+                            ),
+                            h.vendor_id
+                        ) as vendorName,
                         h.status,
                         h.order_date as date,
                         h.promised_date as promisedDate,
@@ -766,15 +779,13 @@ export const MySqlService = {
                             0
                         ) as totalAmount
                      FROM purchase_history h
-                     LEFT JOIN vendors v ON v.vendor_id COLLATE utf8mb4_unicode_ci = h.vendor_id
                      ${wherePart}
                      ORDER BY h.order_date DESC, h.order_nbr DESC
                      LIMIT ${limitInt} OFFSET ${offsetInt}`,
                     params
                 ),
                 purchasePool.query(
-                    `SELECT COUNT(*) as total FROM purchase_history h
-                     LEFT JOIN vendors v ON v.vendor_id COLLATE utf8mb4_unicode_ci = h.vendor_id
+                    `SELECT COUNT(DISTINCT h.order_nbr) as total FROM purchase_history h
                      ${wherePart}`,
                     params
                 ),
@@ -1211,6 +1222,50 @@ export const MySqlService = {
             connection.release();
         }
         await this.upsertPurchaseOrderDestFromLines(rows);
+    },
+
+    /**
+     * Save a full Acumatica PO line snapshot and delete lines that are no longer on the PO.
+     * Each snapshot is one order. An empty `lines` array clears that order (the PO has no
+     * remaining lines). Callers must pass only complete snapshots — a partial page must
+     * not be sent here, or lines that were simply not in the page would be removed.
+     */
+    async replacePurchaseOrderSnapshots(snapshots = []) {
+        const clean = [];
+        for (const snap of snapshots || []) {
+            const orderNbr = String(snap?.orderNbr || "").trim();
+            if (!orderNbr) continue;
+            const lines = (snap.lines || [])
+                .map((r) => ({ ...r, order_nbr: orderNbr, line_nbr: Number(r.line_nbr) || 0 }))
+                .filter((r) => r.line_nbr > 0);
+            clean.push({ orderNbr, lines });
+        }
+        if (!clean.length) return { orders: 0, lines: 0 };
+
+        const allLines = clean.flatMap((s) => s.lines);
+        if (allLines.length) await this.upsertPurchaseOrderDetails(allLines);
+
+        for (const snap of clean) {
+            if (snap.lines.length) {
+                const keep = [...new Set(snap.lines.map((r) => r.line_nbr))];
+                await purchasePool.query(
+                    `DELETE FROM purchase_order_details WHERE order_nbr = ? AND line_nbr NOT IN (${keep.map(() => "?").join(",")})`,
+                    [snap.orderNbr, ...keep]
+                );
+            } else {
+                await purchasePool.query(
+                    `DELETE FROM purchase_order_details WHERE order_nbr = ?`,
+                    [snap.orderNbr]
+                );
+                await this.ensurePoDestTable();
+                await purchasePool.query(
+                    `DELETE FROM purchase_order_dest WHERE order_nbr = ?`,
+                    [snap.orderNbr]
+                );
+            }
+        }
+        if (!allLines.length) invalidateFor("purchase-order-lines.changed");
+        return { orders: clean.length, lines: allLines.length };
     },
 
     /**

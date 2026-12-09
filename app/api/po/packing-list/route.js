@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
-import { getActiveCompanyFromRequest } from "@/lib/session-store";
+import { getActiveCompanyFromRequest, getPoCredentialFromRequest } from "@/lib/session-store";
+import { getSystemAcumaticaCredential } from "@/lib/acumatica-system-auth";
+import { isAcumaticaUnauthorized } from "@/lib/acumatica-retry";
+import { refreshPurchaseOrdersByNumbers } from "@/lib/po-live-sync";
 import {
     constrainBranchParam,
     emptyRestrictedPayload,
@@ -16,13 +19,47 @@ export const dynamic = "force-dynamic";
 
 const NO_STORE = { headers: { "Cache-Control": "no-store" } };
 const MAX_ORDER_NBRS = 200;
+const PO_NBR_SEARCH = /^[A-Za-z]{2,}\d{3,}$/;
 
 /**
- * Packing List Generator data (read-only, MySQL only).
+ * Copy the named POs from Acumatica before reading MySQL.
+ * The printed PO is the ERP document. MySQL used to keep lines that staff had
+ * already removed, and it missed lines added later on an Open PO. A failed
+ * refresh still returns the saved copy.
+ */
+async function refreshOrdersFromAcumatica(request, orderNbrs) {
+    const nbrs = [...new Set((orderNbrs || []).map((n) => String(n || "").trim()).filter(Boolean))].slice(0, MAX_ORDER_NBRS);
+    if (!nbrs.length) return 0;
+    const creds = [];
+    const userCred = getPoCredentialFromRequest(request);
+    if (userCred && userCred !== "__bypass__") creds.push(userCred);
+    try {
+        const systemCred = await getSystemAcumaticaCredential();
+        if (systemCred && systemCred !== "__bypass__" && !creds.includes(systemCred)) creds.push(systemCred);
+    } catch (err) {
+        console.warn("[PO Packing List] Acumatica session unavailable:", err?.message || err);
+    }
+    for (const cred of creds) {
+        try {
+            const result = await refreshPurchaseOrdersByNumbers(cred, nbrs);
+            if (result.refreshed) {
+                console.log(`[PO Packing List] Refreshed ${result.refreshed} purchase order(s) from Acumatica.`);
+                return result.refreshed;
+            }
+        } catch (err) {
+            if (isAcumaticaUnauthorized(err)) continue;
+            console.warn("[PO Packing List] refresh skipped:", err?.message || err);
+            return 0;
+        }
+    }
+    return 0;
+}
+
+/**
+ * Packing List Generator.
  *   mode=orders  POs that have lines for the branch (light rows for the pick list)
- *   mode=lines   lines of the chosen POs for that branch, with item dimensions and
- *                available stock in the branch and in MAIN (sellable stock only —
- *                Marilao / MAIN WH11 etc. stay valid PO destinations for Manila/MAIN)
+ *   mode=lines   lines of the chosen POs for that branch, refreshed from Acumatica
+ *                first, then read from MySQL with item dimensions and stock
  */
 
 function branchLineMatcher(branch) {
@@ -66,18 +103,23 @@ async function listOrders(sp, branch, companyId) {
         search: (sp.get("search") || "").trim(),
     });
     const inBranch = branchLineMatcher(branch);
-    const orders = (result.orders || []).map((o) => {
+    const seen = new Set();
+    const orders = [];
+    for (const o of result.orders || []) {
+        const orderNbr = String(o.orderNbr || "").trim();
+        if (!orderNbr || seen.has(orderNbr)) continue;
+        seen.add(orderNbr);
         const used = branchLines(o.lines, inBranch);
-        return {
-            orderNbr: o.orderNbr,
+        orders.push({
+            orderNbr,
             date: o.date,
             vendorId: o.vendorId,
             vendorName: o.vendorName,
             status: o.status,
             lineCount: used.length,
             totalQty: used.reduce((sum, l) => sum + (Number(l.qty) || 0), 0),
-        };
-    });
+        });
+    }
     return {
         orders,
         totalCount: result.totalCount ?? orders.length,
@@ -162,6 +204,18 @@ export async function GET(request) {
         }
         const branch = constrainBranchParam(access, requested);
         const companyId = getActiveCompanyFromRequest(request) || "main";
+
+        if (mode === "lines") {
+            const requestedNbrs = String(sp.get("orderNbrs") || "").split(",").map((s) => s.trim()).filter(Boolean);
+            // A handful of ticked POs is refreshed live. Select all (a whole branch) reads
+            // the saved copy immediately so the checkboxes and the list are not stuck waiting.
+            if (requestedNbrs.length > 0 && requestedNbrs.length <= 12) {
+                await refreshOrdersFromAcumatica(request, requestedNbrs);
+            }
+        } else {
+            const search = (sp.get("search") || "").trim();
+            if (PO_NBR_SEARCH.test(search)) await refreshOrdersFromAcumatica(request, [search]);
+        }
 
         const data = mode === "lines"
             ? await listLines(sp, branch, companyId)

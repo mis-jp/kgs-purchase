@@ -14,6 +14,42 @@ export const LOW_STOCK_BELOW = 10;
 export const STOCK_STATUSES = ["healthy", "low_stock", "out_of_stock"];
 
 const ECOM = [...ECOM_BRANCH_ALIASES];
+const READ_MS = 20_000;
+const groupedReads = new Map();
+let ledgerMemo = null;
+let branchMemo = null;
+let catalogMemo = null;
+let lowMemo = null;
+
+function remember(slot, pending, keep) {
+    const run = pending
+        .then((value) => {
+            keep(value);
+            return value;
+        })
+        .catch((err) => {
+            if (slot.pending === run) slot.clear();
+            throw err;
+        });
+    return run;
+}
+
+function cachedLedgerStatus() {
+    const now = Date.now();
+    if (ledgerMemo?.value && ledgerMemo.expires > now) return Promise.resolve(ledgerMemo.value);
+    if (ledgerMemo?.pending) return ledgerMemo.pending;
+    const slot = {
+        pending: null,
+        clear() {
+            ledgerMemo = null;
+        },
+    };
+    slot.pending = remember(slot, ledgerStatus(), (value) => {
+        ledgerMemo = { value, expires: Date.now() + READ_MS };
+    });
+    ledgerMemo = slot;
+    return slot.pending;
+}
 
 /** Real warehouse rows, minus DAMAGE / DISCOUNTED, with ecommerce rows only from the ecommerce bucket. */
 function baseWhere(alias = "s") {
@@ -45,7 +81,7 @@ function u(expr) {
  */
 async function stockSource({ erpOnly = false } = {}) {
     const { clauses, params } = baseWhere("s");
-    const status = erpOnly ? { ready: false, liveBranches: [] } : await ledgerStatus();
+    const status = erpOnly ? { ready: false, liveBranches: [] } : await cachedLedgerStatus();
     const live = status.ready ? status.liveBranches : [];
     if (!live.length) {
         return { from: `\`${STOCK_TABLE}\` s`, where: clauses, params, mixed: false, live: [] };
@@ -111,8 +147,25 @@ function buildFilter(src, { branch = "", search = "", category = "", ids = null 
 
 /** The admin "Low stock below" setting when the ledger is set up, else LOW_STOCK_BELOW. */
 export async function lowStockBelow() {
+    const now = Date.now();
+    if (lowMemo?.value != null && lowMemo.expires > now) return lowMemo.value;
+    if (lowMemo?.pending) return lowMemo.pending;
+    const slot = {
+        pending: null,
+        clear() {
+            lowMemo = null;
+        },
+    };
+    slot.pending = remember(slot, loadLowStockBelow(), (value) => {
+        lowMemo = { value, expires: Date.now() + READ_MS };
+    });
+    lowMemo = slot;
+    return slot.pending;
+}
+
+async function loadLowStockBelow() {
     try {
-        if (!(await ledgerStatus()).ready) return LOW_STOCK_BELOW;
+        if (!(await cachedLedgerStatus()).ready) return LOW_STOCK_BELOW;
         const value = Number((await getSettings()).low_stock_default);
         return Number.isFinite(value) && value > 0 ? value : LOW_STOCK_BELOW;
     } catch (err) {
@@ -172,7 +225,65 @@ export function validateStatus(status) {
     return status;
 }
 
+function groupedKey(branch, search, category) {
+    return `${String(branch || "").toUpperCase()}|${String(search || "").toUpperCase()}|${String(category || "").toUpperCase()}`;
+}
+
+/** One SKU rollup shared by summary, the item page, and categories. */
+function groupedPack(branch, search, category) {
+    const key = groupedKey(branch, search, category);
+    const now = Date.now();
+    const hit = groupedReads.get(key);
+    if (hit?.pack && hit.expires > now) return Promise.resolve(hit.pack);
+    if (hit?.pending) return hit.pending;
+    const slot = {
+        pending: null,
+        clear() {
+            const current = groupedReads.get(key);
+            if (current?.pending === slot.pending) groupedReads.delete(key);
+        },
+    };
+    slot.pending = remember(slot, loadGroupedPack(branch, search, category), (pack) => {
+        if (groupedReads.size > 8) groupedReads.clear();
+        groupedReads.set(key, { pack, expires: Date.now() + READ_MS });
+    });
+    groupedReads.set(key, slot);
+    return slot.pending;
+}
+
+async function loadGroupedPack(branch, search, category) {
+    const src = await stockSource();
+    const { where, params } = buildFilter(src, { branch, search, category });
+    const [rows] = await getPool().query(
+        `${groupedSql(src, where)} ORDER BY inventory_id ASC`,
+        params
+    );
+    return { rows, live: src.live };
+}
+
+function rowsForStatus(rows, status, limit) {
+    if (!status) return rows;
+    return rows.filter((row) => stockStatus(num(row.on_hand), limit) === status);
+}
+
 export async function listBranches() {
+    const now = Date.now();
+    if (branchMemo?.rows && branchMemo.expires > now) return branchMemo.rows;
+    if (branchMemo?.pending) return branchMemo.pending;
+    const slot = {
+        pending: null,
+        clear() {
+            branchMemo = null;
+        },
+    };
+    slot.pending = remember(slot, loadBranches(), (rows) => {
+        branchMemo = { rows, expires: Date.now() + READ_MS };
+    });
+    branchMemo = slot;
+    return slot.pending;
+}
+
+async function loadBranches() {
     const src = await stockSource();
     const { where, params } = buildFilter(src);
     const [rows] = await getPool().query(
@@ -228,6 +339,23 @@ function groupedSql(src, where) {
  * `null` when the CMS database is not reachable with this API's MySQL user.
  */
 async function catalogProductCount() {
+    const now = Date.now();
+    if (catalogMemo && catalogMemo.expires > now) return catalogMemo.value;
+    if (catalogMemo?.pending) return catalogMemo.pending;
+    const slot = {
+        pending: null,
+        clear() {
+            catalogMemo = null;
+        },
+    };
+    slot.pending = remember(slot, loadCatalogProductCount(), (value) => {
+        catalogMemo = { value, expires: Date.now() + READ_MS };
+    });
+    catalogMemo = slot;
+    return slot.pending;
+}
+
+async function loadCatalogProductCount() {
     const db = String(process.env.MYSQL_INVENTORY_DATABASE || "db_kelin_inventory").replace(/`/g, "");
     try {
         const [[row]] = await getPool().query(
@@ -243,99 +371,119 @@ async function catalogProductCount() {
 }
 
 export async function getSummary({ branch, search, category }) {
-    const src = await stockSource();
-    const { where, params } = buildFilter(src, { branch, search, category });
     const unfiltered = !branch && !search && !category;
-    const catalogProducts = unfiltered ? await catalogProductCount() : null;
-    const limit = await lowStockBelow();
-    const [[row]] = await getPool().query(
-        `SELECT COUNT(*) AS products,
-                COALESCE(SUM(g.on_hand), 0) AS on_hand,
-                COALESCE(SUM(g.available), 0) AS available,
-                COALESCE(SUM(g.on_hand >= ${limit}), 0) AS healthy,
-                COALESCE(SUM(g.on_hand > 0 AND g.on_hand < ${limit}), 0) AS low_stock,
-                COALESCE(SUM(g.on_hand <= 0), 0) AS out_of_stock,
-                MAX(g.last_sync) AS last_sync
-           FROM (${groupedSql(src, where)}) g`,
-        params
-    );
+    const [pack, catalogProducts, limit] = await Promise.all([
+        groupedPack(branch, search, category),
+        unfiltered ? catalogProductCount() : Promise.resolve(null),
+        lowStockBelow(),
+    ]);
+    let products = 0;
+    let onHand = 0;
+    let available = 0;
+    let healthy = 0;
+    let lowStock = 0;
+    let outOfStock = 0;
+    let lastSync = null;
+    for (const row of pack.rows) {
+        products += 1;
+        const qty = num(row.on_hand);
+        onHand += qty;
+        available += num(row.available);
+        if (qty <= 0) outOfStock += 1;
+        else if (qty < limit) lowStock += 1;
+        else healthy += 1;
+        const sync = iso(row.last_sync);
+        if (sync && (!lastSync || sync > lastSync)) lastSync = sync;
+    }
     return {
-        products: num(row?.products),
+        products,
         catalogProducts,
-        onHand: num(row?.on_hand),
-        available: num(row?.available),
-        healthy: num(row?.healthy),
-        lowStock: num(row?.low_stock),
-        outOfStock: num(row?.out_of_stock),
-        lastSync: iso(row?.last_sync),
+        onHand,
+        available,
+        healthy,
+        lowStock,
+        outOfStock,
+        lastSync,
         lowStockBelow: limit,
-        liveBranches: src.live.length,
-        branchLive: !!branch && src.live.some((b) => b.code === branch.toUpperCase()),
+        liveBranches: pack.live.length,
+        branchLive: !!branch && pack.live.some((b) => b.code === String(branch).toUpperCase()),
+    };
+}
+
+function mapItem(row, info, limit) {
+    const extra = info.get(String(row.inventory_id).toUpperCase()) || {};
+    const onHand = num(row.on_hand);
+    return {
+        inventoryId: row.inventory_id,
+        description: row.item_name || extra.name || "",
+        itemClass: row.item_class || extra.itemClass || "",
+        onHand,
+        available: num(row.available),
+        status: stockStatus(onHand, limit),
+        branchCount: num(row.branch_count),
+        branchesInStock: num(row.branches_in_stock),
+        lastSync: iso(row.last_sync),
     };
 }
 
 export async function listItems({ branch, search, category, status, page, pageSize, ids = null }) {
-    const src = await stockSource();
-    const { where, params } = buildFilter(src, { branch, search, category, ids });
     const limit = await lowStockBelow();
-    const having = statusHaving(status, limit);
+    if (Array.isArray(ids)) {
+        const src = await stockSource();
+        const { where, params } = buildFilter(src, { branch, search, category, ids });
+        const having = statusHaving(status, limit);
+        const offset = (page - 1) * pageSize;
+        const pool = getPool();
+        const [rows] = await pool.query(
+            `${groupedSql(src, where)} ${having} ORDER BY inventory_id ASC LIMIT ${pageSize} OFFSET ${offset}`,
+            params
+        );
+        const [[countRow]] = await pool.query(
+            `SELECT COUNT(*) AS total FROM (${groupedSql(src, where)} ${having}) t`,
+            params
+        );
+        const info = await catalogInfo(rows.filter((r) => !r.item_name || !r.item_class).map((r) => r.inventory_id));
+        const total = num(countRow?.total);
+        return {
+            items: rows.map((row) => mapItem(row, info, limit)),
+            page,
+            pageSize,
+            totalCount: total,
+            hasMore: offset + rows.length < total,
+        };
+    }
+    const pack = await groupedPack(branch, search, category);
+    const filtered = rowsForStatus(pack.rows, status, limit);
     const offset = (page - 1) * pageSize;
-    const pool = getPool();
-    const [rows] = await pool.query(
-        `${groupedSql(src, where)} ${having} ORDER BY inventory_id ASC LIMIT ${pageSize} OFFSET ${offset}`,
-        params
-    );
-    const [[countRow]] = await pool.query(
-        `SELECT COUNT(*) AS total FROM (${groupedSql(src, where)} ${having}) t`,
-        params
-    );
-    const missingInfo = rows.filter((r) => !r.item_name || !r.item_class).map((r) => r.inventory_id);
-    const info = await catalogInfo(missingInfo);
-    const total = num(countRow?.total);
+    const rows = filtered.slice(offset, offset + pageSize);
+    const info = await catalogInfo(rows.filter((r) => !r.item_name || !r.item_class).map((r) => r.inventory_id));
     return {
-        items: rows.map((r) => {
-            const extra = info.get(String(r.inventory_id).toUpperCase()) || {};
-            const onHand = num(r.on_hand);
-            return {
-                inventoryId: r.inventory_id,
-                description: r.item_name || extra.name || "",
-                itemClass: r.item_class || extra.itemClass || "",
-                onHand,
-                available: num(r.available),
-                status: stockStatus(onHand, limit),
-                branchCount: num(r.branch_count),
-                branchesInStock: num(r.branches_in_stock),
-                lastSync: iso(r.last_sync),
-            };
-        }),
+        items: rows.map((row) => mapItem(row, info, limit)),
         page,
         pageSize,
-        totalCount: total,
-        hasMore: offset + rows.length < total,
+        totalCount: filtered.length,
+        hasMore: offset + rows.length < filtered.length,
     };
 }
 
 /** Counts match what the item list shows for the same branch / search / status. */
 export async function listCategories({ branch, search = "", status = "" }) {
-    const src = await stockSource();
-    const { where, params } = buildFilter(src, { branch, search });
-    const limit = await lowStockBelow();
-    const [rows] = await getPool().query(
-        `SELECT COALESCE(g.item_class, c.cls, '') AS item_class, COUNT(*) AS item_count
-           FROM (${groupedSql(src, where)} ${statusHaving(status, limit)}) g
-           LEFT JOIN (
-                SELECT TRIM(inventory_id) AS id, MAX(NULLIF(TRIM(item_class), '')) AS cls
-                  FROM \`${STOCK_TABLE}\`
-                 WHERE warehouse_id = '__catalog__'
-                 GROUP BY TRIM(inventory_id)
-           ) c ON c.id = g.inventory_id
-          GROUP BY COALESCE(g.item_class, c.cls, '')
-          ORDER BY item_class ASC`,
-        params
-    );
-    return rows
-        .filter((r) => String(r.item_class || "").trim())
-        .map((r) => ({ id: r.item_class, name: r.item_class, itemCount: num(r.item_count) }));
+    const [pack, limit] = await Promise.all([
+        groupedPack(branch, search, ""),
+        lowStockBelow(),
+    ]);
+    const rows = rowsForStatus(pack.rows, status, limit);
+    const info = await catalogInfo(rows.filter((r) => !String(r.item_class || "").trim()).map((r) => r.inventory_id));
+    const counts = new Map();
+    for (const row of rows) {
+        const extra = info.get(String(row.inventory_id).toUpperCase());
+        const name = String(row.item_class || extra?.itemClass || "").trim();
+        if (!name) continue;
+        counts.set(name, (counts.get(name) || 0) + 1);
+    }
+    return [...counts.entries()]
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([name, itemCount]) => ({ id: name, name, itemCount }));
 }
 
 export async function getItem(inventoryId) {

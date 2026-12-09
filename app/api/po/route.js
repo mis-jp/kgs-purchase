@@ -23,36 +23,40 @@ function mergeLinesFromMap(orders, lineMap) {
         if (o.lines?.length) return o;
         const key = String(o.orderNbr || "").trim();
         const lines = lineMap.get(key) || lineMap.get(o.orderNbr);
-        return lines?.length ? { ...o, lines } : o;
+        if (!lines?.length) return o;
+        const linesComplete = lines.every((line) => Number(line.lineNbr) > 0);
+        return { ...o, lines, linesComplete };
     });
 }
 
 async function persistLinesToMySQL(orders) {
-    const lineRows = [];
+    const snapshots = [];
     for (const o of orders) {
-        if (!o.lines?.length) continue;
-        o.lines.forEach((line, idx) => {
+        if (!o?.linesComplete || !o.orderNbr) continue;
+        const lines = (o.lines || []).map((line) => {
             const warehouseId = String(line.warehouseId || line.branchId || "").trim();
-            lineRows.push({
+            return {
                 order_nbr: o.orderNbr,
-                line_nbr: idx + 1,
+                line_nbr: Number(line.lineNbr) || 0,
                 inventory_id: line.inventoryId,
                 description: line.description,
                 qty: line.qty,
+                received_qty: line.receivedQty ?? 0,
+                line_completed: line.lineCompleted ? 1 : 0,
                 uom: line.uom,
                 warehouse_id: warehouseId || null,
                 branch_id: warehouseId || null,
                 ext_cost: line.extCost,
                 last_sync: new Date(),
-            });
-        });
+            };
+        }).filter((line) => line.line_nbr > 0);
+        snapshots.push({ orderNbr: o.orderNbr, lines });
     }
-    if (lineRows.length) {
-        try {
-            await MySqlService.upsertPurchaseOrderDetails(lineRows);
-        } catch (err) {
-            console.error("[PO Persist Lines]", err.message);
-        }
+    if (!snapshots.length) return;
+    try {
+        await MySqlService.replacePurchaseOrderSnapshots(snapshots);
+    } catch (err) {
+        console.error("[PO Persist Lines]", err.message);
     }
 }
 
@@ -80,7 +84,7 @@ async function enrichMissingLines(orders, params, credential) {
         const lineMap = await AcumaticaService.getPurchaseOrderLinesByNbrs(missing, credential);
         if (lineMap.size > 0) {
             const merged = mergeLinesFromMap(orders, lineMap);
-            await persistLinesToMySQL(merged.filter(o => o.lines?.length));
+            await persistLinesToMySQL(merged.filter((o) => o.linesComplete));
             return merged;
         }
     } catch (err) {

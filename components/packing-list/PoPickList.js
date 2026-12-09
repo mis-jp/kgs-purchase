@@ -20,12 +20,12 @@ export default function PoPickList({
     onSearch,
     onToggle,
     onSetAll,
+    allSelected = false,
     onClearSelection,
     onLoadMore,
     onRetry,
 }) {
     const selectedSet = new Set(selected);
-    const allLoadedChecked = orders.length > 0 && orders.every((o) => selectedSet.has(o.orderNbr));
     const atLimit = selected.length >= maxSelected;
 
     return (
@@ -50,11 +50,14 @@ export default function PoPickList({
                 <label className="pl-check">
                     <input
                         type="checkbox"
-                        checked={allLoadedChecked}
-                        disabled={!orders.length}
+                        checked={allSelected}
+                        ref={(node) => {
+                            if (node) node.indeterminate = !allSelected && selected.length > 0;
+                        }}
+                        disabled={!orders.length && !allSelected}
                         onChange={(e) => onSetAll(e.target.checked)}
                     />
-                    Select all shown
+                    Select all
                 </label>
                 {selected.length > 0 && (
                     <button type="button" className="pl-link-btn" onClick={onClearSelection}>
@@ -102,12 +105,12 @@ export default function PoPickList({
                         </label>
                     );
                 })}
-                {!loading && hasMore && (
-                    <button type="button" className="db-action-btn pl-load-more" onClick={onLoadMore} disabled={loadingMore}>
-                        {loadingMore ? "Loading…" : "Load more"}
-                    </button>
-                )}
             </div>
+            {!loading && hasMore && (
+                <button type="button" className="db-action-btn pl-load-more" onClick={onLoadMore} disabled={loadingMore}>
+                    {loadingMore ? "Loading…" : "Load more"}
+                </button>
+            )}
         </div>
     );
 }

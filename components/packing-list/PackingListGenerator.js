@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchWithAuth } from "@/lib/api-client";
 import { packingLineKey, packingTotals } from "@/lib/packing-list";
 import PoPickList from "./PoPickList";
@@ -10,6 +10,7 @@ import SavedPackingLists from "./SavedPackingLists";
 const MANUAL_STORAGE_KEY = "po_packing_manual_qty";
 const TRUCKING_FEE_STORAGE_KEY = "po_packing_trucking_fee";
 const PAGE_SIZE = 50;
+const SELECT_PAGE_SIZE = 100;
 const LINES_CHUNK = 50;
 const MAX_SELECTED = 200;
 
@@ -51,13 +52,25 @@ async function readJson(res) {
     return data;
 }
 
-function ordersUrl(query, page) {
+function uniqueOrders(list) {
+    const seen = new Set();
+    const out = [];
+    for (const order of list || []) {
+        const orderNbr = String(order?.orderNbr || "").trim();
+        if (!orderNbr || seen.has(orderNbr)) continue;
+        seen.add(orderNbr);
+        out.push({ ...order, orderNbr });
+    }
+    return out;
+}
+
+function ordersUrl(query, page, pageSize = PAGE_SIZE) {
     const sp = new URLSearchParams({
         mode: "orders",
         branch: query.branch,
         status: query.status,
         page: String(page),
-        pageSize: String(PAGE_SIZE),
+        pageSize: String(pageSize),
     });
     if (query.startDate) sp.set("startDate", query.startDate);
     if (query.endDate) sp.set("endDate", query.endDate);
@@ -76,6 +89,7 @@ export default function PackingListGenerator({ branchOptions = [], allowAllBranc
 
     const [ordersResult, setOrdersResult] = useState({ key: "", orders: [], page: 1, hasMore: false, totalCount: 0, error: "" });
     const [loadingMore, setLoadingMore] = useState(false);
+    const loadingMoreRef = useRef(false);
 
     const [selected, setSelected] = useState([]);
     const [linesCache, setLinesCache] = useState({});
@@ -85,6 +99,9 @@ export default function PackingListGenerator({ branchOptions = [], allowAllBranc
 
     const [manual, setManual] = useState(readManual);
     const [truckingFee, setTruckingFee] = useState(readTruckingFee);
+    const [selectAllOn, setSelectAllOn] = useState(false);
+    const selectAllRef = useRef(false);
+    const selectToken = useRef(0);
 
     const changeTruckingFee = (value) => {
         setTruckingFee(value);
@@ -119,12 +136,13 @@ export default function PackingListGenerator({ branchOptions = [], allowAllBranc
         fetchWithAuth(ordersUrl(query, 1), { signal: controller.signal })
             .then(readJson)
             .then((data) => {
+                const orders = uniqueOrders(data.orders);
                 setOrdersResult({
                     key: ordersKey,
-                    orders: data.orders || [],
+                    orders,
                     page: 1,
                     hasMore: Boolean(data.hasMore),
-                    totalCount: data.totalCount ?? (data.orders || []).length,
+                    totalCount: data.totalCount ?? orders.length,
                     error: "",
                 });
             })
@@ -135,28 +153,55 @@ export default function PackingListGenerator({ branchOptions = [], allowAllBranc
         return () => controller.abort();
     }, [query, ordersKey]);
 
+    useEffect(() => {
+        selectToken.current += 1;
+        selectAllRef.current = false;
+        setSelectAllOn(false);
+    }, [ordersKey]);
+
     const ordersCurrent = ordersResult.key === ordersKey;
     const ordersLoading = Boolean(branch) && !ordersCurrent;
-    const orders = ordersCurrent ? ordersResult.orders : [];
+    const orders = useMemo(
+        () => uniqueOrders(ordersCurrent ? ordersResult.orders : []),
+        [ordersCurrent, ordersResult.orders]
+    );
 
     const loadMore = useCallback(async () => {
-        if (!ordersCurrent || !ordersResult.hasMore || loadingMore) return;
+        if (!ordersCurrent || !ordersResult.hasMore || loadingMoreRef.current) return;
         const nextPage = ordersResult.page + 1;
+        loadingMoreRef.current = true;
         setLoadingMore(true);
         try {
             const data = await readJson(await fetchWithAuth(ordersUrl(query, nextPage)));
+            const incoming = uniqueOrders(data.orders);
             setOrdersResult((prev) => {
                 if (prev.key !== ordersKey) return prev;
-                const seen = new Set(prev.orders.map((o) => o.orderNbr));
-                const more = (data.orders || []).filter((o) => !seen.has(o.orderNbr));
-                return { ...prev, orders: [...prev.orders, ...more], page: nextPage, hasMore: Boolean(data.hasMore) };
+                return {
+                    ...prev,
+                    orders: uniqueOrders([...prev.orders, ...incoming]),
+                    page: nextPage,
+                    hasMore: Boolean(data.hasMore),
+                };
             });
+            if (selectAllRef.current && incoming.length) {
+                setSelected((prev) => {
+                    const next = [];
+                    const have = new Set();
+                    for (const nbr of [...prev, ...incoming.map((order) => order.orderNbr)]) {
+                        if (have.has(nbr) || next.length >= MAX_SELECTED) continue;
+                        have.add(nbr);
+                        next.push(nbr);
+                    }
+                    return next;
+                });
+            }
         } catch (err) {
             setOrdersResult((prev) => (prev.key === ordersKey ? { ...prev, error: err.message } : prev));
         } finally {
+            loadingMoreRef.current = false;
             setLoadingMore(false);
         }
-    }, [ordersCurrent, ordersResult.hasMore, ordersResult.page, loadingMore, query, ordersKey]);
+    }, [ordersCurrent, ordersResult.hasMore, ordersResult.page, query, ordersKey]);
 
     const cacheKey = useCallback((orderNbr) => `${branch}|${orderNbr}`, [branch]);
     const missing = useMemo(
@@ -184,6 +229,21 @@ export default function PackingListGenerator({ branchOptions = [], allowAllBranc
                     if (controller.signal.aborted) return;
                     if (data.inventoryLastSync) setInventoryLastSync(data.inventoryLastSync);
                     setLinesCache((prev) => ({ ...prev, ...byOrder }));
+                    setOrdersResult((prev) => {
+                        if (prev.key !== ordersKey) return prev;
+                        return {
+                            ...prev,
+                            orders: uniqueOrders(prev.orders).map((order) => {
+                                const rows = byOrder[`${branch}|${order.orderNbr}`];
+                                if (!rows) return order;
+                                return {
+                                    ...order,
+                                    lineCount: rows.length,
+                                    totalQty: rows.reduce((sum, line) => sum + (Number(line.qty) || 0), 0),
+                                };
+                            }),
+                        };
+                    });
                 }
             } catch (err) {
                 if (controller.signal.aborted) return;
@@ -194,7 +254,7 @@ export default function PackingListGenerator({ branchOptions = [], allowAllBranc
             clearTimeout(timer);
             controller.abort();
         };
-    }, [branch, missing, missingKey]);
+    }, [branch, missing, missingKey, ordersKey]);
 
     const linesFailed = linesError.key === missingKey ? linesError.message : "";
     const linesLoading = missing.length > 0 && !linesFailed;
@@ -210,11 +270,21 @@ export default function PackingListGenerator({ branchOptions = [], allowAllBranc
     }, [lines, manual, branch, linesLoading, linesFailed]);
 
     const changeBranch = (value) => {
+        selectToken.current += 1;
+        selectAllRef.current = false;
+        setSelectAllOn(false);
         setBranchPick(value);
         setSelected([]);
     };
 
+    const stopSelectAll = () => {
+        selectToken.current += 1;
+        selectAllRef.current = false;
+        setSelectAllOn(false);
+    };
+
     const toggleOrder = (orderNbr) => {
+        stopSelectAll();
         setSelected((prev) => {
             if (prev.includes(orderNbr)) return prev.filter((n) => n !== orderNbr);
             if (prev.length >= MAX_SELECTED) return prev;
@@ -222,16 +292,40 @@ export default function PackingListGenerator({ branchOptions = [], allowAllBranc
         });
     };
 
-    const setAllLoaded = (checked) => {
-        const loaded = orders.map((o) => o.orderNbr);
-        setSelected((prev) => {
-            if (!checked) return prev.filter((n) => !loaded.includes(n));
-            const next = [...prev];
-            for (const nbr of loaded) {
-                if (next.length >= MAX_SELECTED) break;
-                if (!next.includes(nbr)) next.push(nbr);
+    const setAll = (checked) => {
+        const token = ++selectToken.current;
+        if (!checked) {
+            selectAllRef.current = false;
+            setSelectAllOn(false);
+            setSelected([]);
+            return;
+        }
+        // Check every row already on screen in this click. The rest of the filter
+        // is added as soon as the order numbers come back — the box does not wait.
+        selectAllRef.current = true;
+        setSelectAllOn(true);
+        setSelected(orders.map((o) => o.orderNbr).slice(0, MAX_SELECTED));
+        const q = query;
+        (async () => {
+            const nbrs = [];
+            const seen = new Set();
+            let page = 1;
+            let hasMore = true;
+            while (hasMore && nbrs.length < MAX_SELECTED && selectToken.current === token) {
+                const data = await readJson(await fetchWithAuth(ordersUrl(q, page, SELECT_PAGE_SIZE)));
+                if (selectToken.current !== token) return;
+                for (const order of data.orders || []) {
+                    if (nbrs.length >= MAX_SELECTED) break;
+                    if (seen.has(order.orderNbr)) continue;
+                    seen.add(order.orderNbr);
+                    nbrs.push(order.orderNbr);
+                }
+                hasMore = Boolean(data.hasMore);
+                page += 1;
+                setSelected(nbrs.slice());
             }
-            return next;
+        })().catch(() => {
+            /* The rows already on screen stay selected. */
         });
     };
 
@@ -364,8 +458,12 @@ export default function PackingListGenerator({ branchOptions = [], allowAllBranc
                         search={search}
                         onSearch={setSearch}
                         onToggle={toggleOrder}
-                        onSetAll={setAllLoaded}
-                        onClearSelection={() => setSelected([])}
+                        onSetAll={setAll}
+                        allSelected={selectAllOn}
+                        onClearSelection={() => {
+                            stopSelectAll();
+                            setSelected([]);
+                        }}
                         onLoadMore={loadMore}
                         onRetry={() => setReloadTick((n) => n + 1)}
                     />

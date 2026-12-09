@@ -11,7 +11,7 @@ import {
     isUnauthorizedError,
     hasSystemAcumaticaCredentials,
 } from "@/lib/sync-acumatica-auth";
-import { clearSystemCredential, touchSystemCredential } from "@/lib/acumatica-system-auth";
+import { touchSystemCredential } from "@/lib/acumatica-system-auth";
 import { ensureAcumaticaKeepAlive } from "@/lib/acumatica-keepalive";
 import { syncChangedPurchaseOrders } from "@/lib/po-live-sync";
 import mysql from "mysql2/promise";
@@ -102,6 +102,7 @@ export async function POST(request) {
     }
 
     let effectiveCookie = cookie;
+    let credentialError = null;
     // Prefer a fresh system login for long syncs (user OAuth tokens expire mid-run)
     try {
         const fresh = await obtainSyncCredential({
@@ -117,12 +118,15 @@ export async function POST(request) {
             console.log(">>> [Sync API] Secret valid. Performing system login to Acumatica...");
             effectiveCookie = await systemLoginForCompany(getAcumaticaCompanyName("main"));
             console.log(">>> [Sync API] System login successful. Captured cookies.");
+        } else if (!effectiveCookie || effectiveCookie === "__bypass__") {
+            credentialError = "No Acumatica session is available.";
         }
     } catch (loginErr) {
+        credentialError = loginErr.message;
         console.error(">>> [Sync API] Credential bootstrap failed:", loginErr.message);
         if (isSecretValid && !cookie) {
             clearSyncLock("system login failed");
-            return NextResponse.json({ message: "System login failed" }, { status: 500 });
+            return NextResponse.json({ message: loginErr.message || "System login failed" }, { status: 500 });
         }
     }
 
@@ -644,6 +648,13 @@ export async function POST(request) {
 
                 // 1. BRANCHES — live from Acumatica (Branch entity, or Warehouse when
                 // Branch is not published on this tenant's endpoint).
+                if (!effectiveCookie) {
+                    const message = credentialError || "No Acumatica session is available.";
+                    await MySqlService.logSyncEvent(options.mode, "Branches", "error", 0, message);
+                    await MySqlService.logSyncEvent(options.mode, "Suppliers", "error", 0, message);
+                    throw new Error(message);
+                }
+
                 send({ section: "Inventory", details: "Updating branches from Acumatica...", progress: 5 });
                 try {
                     const realBranches = await AcumaticaService.getRealBranches(effectiveCookie);
@@ -768,9 +779,7 @@ export async function POST(request) {
                             progress: Math.max(10, Math.min(95, Math.floor((totalSynced || 0) / 30))),
                             count: totalSynced || 0,
                         });
-                        // Drop the dead cookie so forceRefresh cannot hand it back.
-                        clearSystemCredential();
-                        invCookie = null;
+                        const previousCookie = invCookie;
                         try {
                             invCookie = await systemLoginForCompany(getAcumaticaCompanyName("main"), {
                                 forceRefresh: true,
@@ -781,6 +790,11 @@ export async function POST(request) {
                                 reloginErr.message
                             );
                             throw reloginErr;
+                        }
+                        if (!invCookie || invCookie === previousCookie) {
+                            throw new Error(
+                                "Acumatica did not open a new API session. Keeping the current sign-in until a login slot is free."
+                            );
                         }
                         effectiveCookie = invCookie;
                         touchSystemCredential();
@@ -821,7 +835,7 @@ export async function POST(request) {
                                 authRetries = 0;
                                 touchSystemCredential();
                             } catch (fetchErr) {
-                                if (isUnauthorizedError(fetchErr) && authRetries < 3 && hasSystemAcumaticaCredentials()) {
+                                if (isUnauthorizedError(fetchErr) && authRetries < 1 && hasSystemAcumaticaCredentials()) {
                                     authRetries += 1;
                                     await refreshInventoryAuth(`page skip=${skip}`);
                                     continue;
@@ -1056,7 +1070,7 @@ export async function POST(request) {
                                 details: "Acumatica session expired — signing in again and retrying sales…",
                                 progress: 12,
                             });
-                            clearSystemCredential();
+                            const previousCookie = effectiveCookie;
                             try {
                                 effectiveCookie = await systemLoginForCompany(getAcumaticaCompanyName("main"), {
                                     forceRefresh: true,
@@ -1067,6 +1081,11 @@ export async function POST(request) {
                                     reloginErr.message
                                 );
                                 throw reloginErr;
+                            }
+                            if (!effectiveCookie || effectiveCookie === previousCookie) {
+                                throw new Error(
+                                    "Acumatica did not open a new API session. Keeping the current sign-in until a login slot is free."
+                                );
                             }
                             touchSystemCredential();
                             salesRows = await runSales(effectiveCookie);
