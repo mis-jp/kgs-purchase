@@ -20,6 +20,7 @@ export async function GET(request) {
         });
         return mobileOk({
             year: loaded.year,
+            recordSource: loaded.recordSource || "",
             filters: loaded.filters,
             count: notifications.length,
             notifications,

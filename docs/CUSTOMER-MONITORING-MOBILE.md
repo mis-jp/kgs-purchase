@@ -1,6 +1,23 @@
 # Customer Monitoring mobile API
 
-Phone clients read the saved sales-order year and can sync one month at a time. The data lives in MySQL (`cm_orders`, `cm_order_lines`, `cm_customers`, `cm_sync_months`). Nothing is returned until that year has been synced. Completed sales orders are type `SO` only.
+Phone clients read one saved year of customer monitoring. A year is one of two sources, and the response says which:
+
+| `recordSource` | Meaning | Stored in |
+| --- | --- | --- |
+| `CM` | Customer Product Report. Invoice lines for every branch. This is the source once that year has any product-report rows. | `cm_product_lines`, `cm_product_months` |
+| `SO` | Completed sales orders. Used only when that year has no product-report rows. | `cm_orders`, `cm_order_lines`, `cm_customers`, `cm_sync_months` |
+
+Each document also has `orderType`:
+
+| `orderType` | Meaning |
+| --- | --- |
+| `SO` | Sales order |
+| `CM` | Credit memo |
+| other, such as `ND` | Kept as printed on the report |
+
+`recordSource` is the year's source. `orderType` is the document. A CM year can contain both SO and CM documents.
+
+On a CM year, `customerId` is the customer name from the report, not an Acumatica customer id. On an SO year, `customerId` is the Acumatica customer id.
 
 Paths below are relative to the app origin. Local development is `http://localhost:3002`. In production, prefix every path with `NEXT_PUBLIC_BASE_PATH` when that value is set (often `/kgs-purchase`).
 
@@ -31,7 +48,7 @@ Authorization: Bearer <sessionId>
 
 The cookie works too when the request is same-origin. If both are sent, the cookie is the one the server uses.
 
-The signed-in user must be an admin, or a limited user who has the `customer-monitoring` module. Admins see every saved order. A limited user only sees orders whose saved branch id is in that user's branch list. An account with no branches gets empty lists and `restricted: true` on the summary, not an error.
+The signed-in user must be an admin, or a limited user who has the `customer-monitoring` module. Admins see every saved branch. A limited user only sees branches in that user's branch list. An account with no branches gets empty lists and `restricted: true` on the summary, not an error.
 
 ## Envelope
 
@@ -53,13 +70,15 @@ The sign-in gate runs before the route. It does not add the CORS headers above.
 
 ## Filters
 
-Every list route echoes the filters it applied in `data.filters`:
+List routes echo the filters they applied in `data.filters`:
 
 ```json
 {
   "year": 2026,
-  "branch": ["BCD"],
+  "branch": ["TAC"],
   "month": "2026-03",
+  "itemClass": ["Eco-Solvent"],
+  "orderType": ["SO"],
   "q": "",
   "quiet": false,
   "family": "",
@@ -67,160 +86,181 @@ Every list route echoes the filters it applied in `data.filters`:
 }
 ```
 
-`data.options` is the picker data for that account and year: `years` (2021 through the current year), `branches` (every order-number series in the saved year), `months` (twelve `YYYY-MM` slots with `orders`, `orderTotal`, `orderedQty`), and `families` (machine families in the current branch and month).
+`data.options` is the picker data for that account and year.
+
+| Field | Contents |
+| --- | --- |
+| `years` | 2021 through the current year |
+| `branches` | Branch series in the saved year. On a CM year each row can include `branchName`, such as Tacloban for `TAC` |
+| `months` | Twelve `YYYY-MM` slots with `orders`, `orderTotal`, `orderedQty` |
+| `families` | Machine families in the current branch and month |
+| `itemClasses` | On a CM year: `{ itemClass, lines, orderTotal }`. Empty on an SO year |
+| `orderTypes` | `{ orderType, orders, orderTotal }` for the document codes in this year |
 
 | Query | Applies to | Behavior |
 | --- | --- | --- |
 | `year` | All reads except one order and AI | Optional. Defaults to the current calendar year. Allowed years are 2021 through the current year. Anything else is `400` `Choose a year from the list.` |
-| `branch` | Monitoring, orders, customer, machines, analysis, notifications | Optional comma-separated order-number series, such as `BCD,BOH`. `BCD2600001` belongs to `BCD`. A number with no letters belongs to `UNASSIGNED`. Applied after the account's own branch access. Omit it to include every series that account can see. Changes totals, not only the list. |
+| `branch` | Monitoring, orders, customer, machines, analysis, notifications | Optional comma-separated branch series, such as `TAC,BCD`. `TAC2611729` belongs to `TAC`. A number with no letters belongs to `UNASSIGNED`. Applied after the account's own branch access. Omit it to include every series that account can see. Changes totals, not only the list. |
 | `month` | Same reads as `branch` | Optional `1`–`12` or `YYYY-MM` inside the requested year. A future-looking number such as `13`, or a month from another year, is `400` `Choose a month from 1 to 12.` Changes totals to that month. `options.months` still lists the whole year. |
-| `q` | Monitoring, orders, machines | Case-insensitive search. On customers it matches id and name. On orders it matches order number, id, and name. On machines it matches inventory id, name, and family, or the client when `mode` is `customers` or `supplies`. It narrows the list. Headline metrics stay on the year, branch, and month. |
-| `quiet` | Monitoring, orders | `1`, `true`, or `yes` keeps clients whose last completed order is more than 45 days before the end of the year (or before today when the year is the current year). Orders then include only those clients. Metrics stay the full branch and month. |
+| `itemClass` | Same reads as `branch` | Optional comma-separated item-class labels from the report, such as `Eco-Solvent,DTF Ink`. On a CM year this keeps only matching lines, so customer and invoice totals change. On an SO year the class list is empty and the filter does not change sales-order totals. |
+| `orderType` | Same reads as `branch` | Optional comma-separated document codes. `SO` is a sales order. `CM` is a credit memo. `Credit Memo` is accepted and treated as `CM`. Other codes, such as `ND`, stay as printed. Omit it to include every document type. |
+| `q` | Monitoring, orders, machines | Case-insensitive search. On customers it matches id and name. On CM orders it matches invoice ref, customer, product, item class, and order type. On SO orders it matches order number, id, and name. On machines it matches inventory id, name, and family, or the client when `mode` is `customers` or `supplies`. It narrows the list. Headline metrics stay on the other filters. |
+| `quiet` | Monitoring | `1`, `true`, or `yes` keeps clients whose last document is more than 45 days before the end of the year (or before today when the year is the current year). Metrics stay the full branch, month, class, and document filter. The CM order list is paged in SQL and does not apply `quiet`. |
 | `family` | Machines | Exact family name, such as `Printer`. Other families drop out of the list. |
 | `mode` | Machines | `machines` (default), `unsold`, `customers`, or `supplies`. Anything else is `400` `Choose a machine view: machines, unsold, customers, or supplies.` |
 | `page` | Paged lists | Defaults to `1`. |
 | `pageSize` | Paged lists | Defaults to `20`. Clamped to `1`–`50`. |
-| `id` | Customer detail | Required customer id. |
-| `nbr` | Order detail | Required order number. |
+| `id` | Customer detail | Required. On a CM year this is the customer name. On an SO year this is the Acumatica customer id. |
+| `nbr` | Order detail | Required invoice or order number, 1–40 letters, digits, or hyphens. |
 
-On Sync, `month` is required and is the month to write. It is not the read filter above.
+On Sync, `month` is required and is the month to check. It is not the read filter above.
 
 ## Submodules
 
 `GET /api/mobile/customer-monitoring/modules?year=&branch=&month=`
 
-`data.submodules` lists every phone submodule. `data.ai` repeats the waiting AI status. `data.options` is the filter picker for the year.
+`data.submodules` lists every phone submodule, including the filters each one accepts. `data.ai` repeats the waiting AI status. `data.options` is the filter picker for the year.
 
 | id | Method and path | What it is |
 | --- | --- | --- |
-| monitoring | `GET /api/mobile/customer-monitoring` | Totals, branches, months, and a page of clients |
-| orders | `GET /api/mobile/customer-monitoring/orders` | Page of completed sales orders |
-| customer | `GET /api/mobile/customer-monitoring/customer` | One client, machines bought, and orders |
-| order | `GET /api/mobile/customer-monitoring/order` | One saved sales order and its lines |
+| monitoring | `GET /api/mobile/customer-monitoring` | Totals, branches, months, classes, document types, and a page of clients |
+| orders | `GET /api/mobile/customer-monitoring/orders` | Page of invoices or sales orders |
+| customer | `GET /api/mobile/customer-monitoring/customer` | One client, machines bought, and documents |
+| order | `GET /api/mobile/customer-monitoring/order` | One invoice or sales order and its lines |
 | machines | `GET /api/mobile/customer-monitoring/machines` | Equipment list, unsold, per client, or supplies only |
 | analysis | `GET /api/mobile/customer-monitoring/analysis` | Repeat clients, concentration, months, machines |
 | ai | `GET /api/mobile/customer-monitoring/ai` | Waiting. No model is connected |
 | notifications | `GET /api/mobile/customer-monitoring/notifications` | Sync, quiet clients, and unsold machines |
-| sync | `POST /api/mobile/customer-monitoring/sync` | Save one month from Acumatica |
-
-The same submodules exist on the web screen: Customers, Orders, No recent order, Machines, Analysis, and AI. The web JSON routes are listed at the end of this file.
+| sync | `POST /api/mobile/customer-monitoring/sync` | Check one month of the Customer Product Report and save it when it changed |
 
 ## Summary
 
-`GET /api/mobile/customer-monitoring?year=&branch=&month=&q=&quiet=&page=&pageSize=`
+`GET /api/mobile/customer-monitoring?year=&branch=&month=&itemClass=&orderType=&q=&quiet=&page=&pageSize=`
 
 `data`:
 
 | Field | Meaning |
 | --- | --- |
 | `year` | Number |
-| `syncedAt` | Latest saved month timestamp, or `""` when the year has never been synced |
+| `recordSource` | `CM` or `SO`. Empty when the account has no branch access |
+| `syncedAt` | Latest saved month timestamp, or `""` when the year has never been saved |
 | `restricted` | `true` when the account has no branch access |
 | `filters` | The filters object above |
-| `options` | Years, branches, months, and families for the pickers |
+| `options` | Years, branches, months, families, item classes, and document types |
 | `metrics` | `orders`, `customers`, `orderTotal`, `orderedQty`, `quietCustomers` |
-| `branches` | `{ branchId, orders, customers, orderTotal, orderedQty }` sorted by amount |
+| `branches` | `{ branchId, branchName, orders, customers, orderTotal, orderedQty }` sorted by amount. `branchName` is set on a CM year |
 | `months` | Twelve slots `{ month: "YYYY-MM", orders, orderTotal, orderedQty }` |
 | `coverage` | Saved months only: `{ month, orders, syncedAt }` |
 | `machines` | `{ machines, sold, unsold, customers }` from the equipment catalog plus saved machine lines |
 | `customers` | One page of customer cards |
 | `page`, `pageSize`, `totalCount`, `hasMore` | Paging |
 
-`q` matches customer id and customer name. `quiet=1` returns only clients with no recent order. `branch` and `month` change `metrics` as well as the list.
-
 A customer card is:
 
 ```json
 {
-  "customerId": "C0001",
-  "customerName": "Name or empty",
-  "branches": ["BCD"],
+  "customerId": "Know Well",
+  "customerName": "Know Well",
+  "branches": ["TAC"],
   "lastOrderDate": "2026-03-01",
-  "daysSinceLastOrder": 260,
+  "daysSinceLastOrder": 12,
   "orders": 2,
   "orderTotal": 1000,
-  "quiet": true
+  "orderTypes": ["SO"],
+  "quiet": false
 }
 ```
 
-`quiet` is true when the last completed order is more than 45 days before the end of the requested year, or before today when the year is the current year.
+`orderTypes` lists the document codes on that customer's saved rows, such as `SO` and `CM`. `quiet` is true when the last document is more than 45 days before the end of the requested year, or before today when the year is the current year.
 
 ## Orders
 
-`GET /api/mobile/customer-monitoring/orders?year=&branch=&month=&q=&quiet=&page=&pageSize=`
+`GET /api/mobile/customer-monitoring/orders?year=&branch=&month=&itemClass=&orderType=&q=&page=&pageSize=`
 
-`data`: `year`, `filters`, `options`, `orders`, `page`, `pageSize`, `totalCount`, `hasMore`.
-
-`q` matches order number, customer id, and customer name. `quiet=1` keeps orders for clients with no recent order.
+`data`: `year`, `recordSource`, `filters`, `options`, `orders`, `page`, `pageSize`, `totalCount`, `hasMore`.
 
 An order card is:
 
 ```json
 {
   "orderType": "SO",
-  "orderNbr": "BCD2600001",
-  "date": "2026-03-01",
-  "customerId": "C0001",
-  "customerName": "Name or empty",
-  "branches": ["BCD"],
+  "orderNbr": "TAC2611729",
+  "date": "2026-12-08",
+  "customerId": "Know Well",
+  "customerName": "Know Well",
+  "branches": ["TAC"],
   "qty": 1,
-  "amount": 800
+  "amount": 1413
 }
 ```
 
+`orderType` `SO` is a sales order. `orderType` `CM` is a credit memo. `amount` is the report total, already net of discount, on a CM year.
+
 ## One customer
 
-`GET /api/mobile/customer-monitoring/customer?id=C0001&year=&branch=&month=`
+`GET /api/mobile/customer-monitoring/customer?id=Know%20Well&year=&branch=&month=&itemClass=&orderType=`
 
-`id` is required. Missing id is `400` `Customer id is required.` A customer with no saved order in that year and branch filter is `404` `Customer was not found in this saved year.`
+`id` is required. Missing id is `400` `Customer id is required.` A customer with no saved row in that year and filter is `404` `Customer was not found in this saved year.`
 
 `data`:
 
 | Field | Meaning |
 | --- | --- |
-| `customer` | Customer card plus `customerStatus` |
+| `recordSource` | `CM` or `SO` |
+| `customer` | Customer card, plus `customerStatus` and `salespeople` |
 | `machinesBought` | Up to 40: `{ inventoryId, name, family, qty, amount, lastDate }` |
 | `machinesNotBought` | Count of catalog machines this client has not bought |
 | `missingFamilies` | `{ family, count }` |
 | `orders` | Up to 40 order cards, newest first |
 
+`salespeople` is a comma-separated list from the product report. It is empty on an SO year.
+
 ## One order
 
-`GET /api/mobile/customer-monitoring/order?nbr=BCD2600001`
+`GET /api/mobile/customer-monitoring/order?nbr=TAC2611729`
 
-`nbr` must match `^[A-Za-z0-9-]{1,20}$`. Otherwise `400` `Order number is not valid.` An order that has not been synced is `404` `This order is not saved yet.` This route does not take `year` or `branch`.
+`nbr` must match `^[A-Za-z0-9-]{1,40}$`. Otherwise `400` `Order number is not valid.` A number that has not been saved is `404` `This order is not saved yet.` This route does not take `year` or `branch`. A product-report invoice is preferred when the same number exists in both sources.
 
 `data.order`:
 
 ```json
 {
   "orderType": "SO",
-  "orderNbr": "BCD2600001",
-  "status": "Completed",
-  "customerId": "C0001",
-  "date": "2026-03-01",
-  "orderTotal": 800,
+  "orderNbr": "TAC2611729",
+  "status": "Invoiced",
+  "customerId": "Know Well",
+  "customerName": "Know Well",
+  "date": "2026-12-08",
+  "orderTotal": 1413,
   "orderedQty": 1,
-  "description": "",
+  "description": "M21 Yellow (i3200)",
   "customerOrder": "",
-  "branchId": "BCD",
+  "branchId": "TAC",
+  "branchName": "Tacloban",
+  "salesperson": "Jastine Cabanza",
+  "createdBy": "Jastine Cabanza",
   "lines": [
     {
-      "inventoryId": "SKU",
-      "description": "",
-      "branchId": "",
+      "inventoryId": "Eco-Solvent",
+      "description": "M21 Yellow (i3200)",
+      "itemClass": "Eco-Solvent",
+      "branchId": "TAC",
+      "branchName": "Tacloban",
       "warehouseId": "",
       "qty": 1,
-      "unitPrice": 800,
-      "amount": 800
+      "unitPrice": 1570,
+      "discountPercent": 10,
+      "amount": 1413
     }
   ]
 }
 ```
 
+On a CM invoice, `inventoryId` and `itemClass` are the report item class, and `description` is the product. `amount` is the line total after discount. On an SO order, `inventoryId` is the stock id, `status` is the sales-order status, and `discountPercent`, `branchName`, `salesperson`, and `createdBy` are empty.
+
 ## Machines
 
-`GET /api/mobile/customer-monitoring/machines?year=&branch=&month=&family=&mode=&q=&page=&pageSize=`
+`GET /api/mobile/customer-monitoring/machines?year=&branch=&month=&itemClass=&orderType=&family=&mode=&q=&page=&pageSize=`
 
 `mode` chooses the rows:
 
@@ -233,26 +273,28 @@ An order card is:
 
 `data` also includes `filters`, `options`, `metrics` (`machines`, `sold`, `unsold`, `customers`), `families`, `mode`, and the usual page fields. `families` is `{ family, machines, sold, qty, amount }`.
 
+On a CM year, a machine line is a product whose item class maps to a known machine class, or whose product name matches equipment such as printer, laminator, plotter, or heat press. Item class and document type narrow those lines.
+
 ## Analysis
 
-`GET /api/mobile/customer-monitoring/analysis?year=&branch=&month=`
+`GET /api/mobile/customer-monitoring/analysis?year=&branch=&month=&itemClass=&orderType=`
 
-`data.analysis` is `null` until the year has been synced. After that it is:
+`data.recordSource` is `CM` or `SO`. `data.analysis` is `null` until the year has been saved. After that it is:
 
 | Field | Meaning |
 | --- | --- |
-| `averageOrder` | Amount divided by completed orders in this filter |
-| `repeatCustomers`, `oneTimeCustomers` | Clients with 2 or more orders, and clients with one |
+| `averageOrder` | Amount divided by documents in this filter |
+| `repeatCustomers`, `oneTimeCustomers` | Clients with 2 or more documents, and clients with one |
 | `repeatShare`, `topShare` | Fractions from 0 to 1 |
 | `topCustomers` | Up to 5: `{ customerId, customerName, orders, orderTotal, share }` |
 | `bestMonth`, `slowMonth` | `{ month, orders, orderTotal, orderedQty }` or `null` |
-| `quietCustomers`, `quietShare` | Clients with no order in the last 45 days |
+| `quietCustomers`, `quietShare` | Clients with no document in the last 45 days |
 | `branches` | Up to 6 branch totals |
 | `families` | Up to 8 machine families |
 | `machinesSold`, `machinesUnsold`, `machineCount` | Equipment in this filter |
 | `suppliesOnly` | Clients who bought no machine |
 
-`branch` and `month` change this analysis. The response also includes `filters` and `options`.
+The response also includes `filters` and `options`.
 
 ## AI
 
@@ -277,11 +319,11 @@ No year or filters. This submodule is waiting and does not call a model.
 
 ## Notifications
 
-`GET /api/mobile/customer-monitoring/notifications?year=&branch=&month=`
+`GET /api/mobile/customer-monitoring/notifications?year=&branch=&month=&itemClass=&orderType=`
 
-`data` also includes `filters`. `branch` and `month` change the quiet clients and the unsold-machine count. The missing-month notice still looks at the whole saved year.
+`data` includes `recordSource` and `filters`. Branch, month, item class, and document type change the quiet clients and the unsold-machine count. The missing-month notice still looks at the whole saved year.
 
-`data`: `{ year, filters, count, notifications }`. Build the list in this order:
+`data`: `{ year, recordSource, filters, count, notifications }`. Build the list in this order:
 
 1. If `syncedAt` is empty: one `sync` / `warning` item, `{ id, type, severity, title, message, year }`. Title is `{year} is not saved`.
 2. If the year is saved and any month from January through the last started month is missing: one `sync` / `info` item. `message` is the missing `YYYY-MM` values joined by comma. `count` is how many are missing. Past years go through December. The current year stops at the current month.
@@ -296,30 +338,27 @@ There is no push channel. The phone polls this route.
 
 `month` is `1`–`12` and cannot be a month that has not started. A future month, or a missing month, is `400` `Choose a month that has already started.` A bad year is `400` `Choose a year from the list.`
 
-This call reads completed `SO` orders for that month from Acumatica and replaces that month in MySQL. It does not sync the rest of the year. To fill a year, call it once per month, newest first. Each call can take several minutes. The route allows up to 300 seconds.
+This call downloads the Customer Product Report for that month from Acumatica and compares it with the saved month. It does not sync the rest of the year. To fill a year, call it once per month, newest first. Each call can take several minutes. The route allows up to 300 seconds.
 
-Success `data` is the saved month, not the whole year:
+Success `data`:
 
 ```json
 {
-  "month": "2026-11",
-  "orders": 12,
-  "lines": 40,
-  "names": 3,
-  "syncedAt": "2026-11-27T02:00:00.000Z"
+  "month": "2026-12",
+  "changed": true,
+  "lines": 1200,
+  "previousLines": 1100,
+  "orders": 340,
+  "names": 0,
+  "syncedAt": "2026-12-09T01:00:00.000Z"
 }
 ```
 
-`orders` and `lines` are counts. `names` is how many missing client names were filled on this call.
+`lines` is the product-report row count. `orders` is the invoice count. `changed` is false when the month already matches, or when Acumatica returns no rows and a saved month was left in place. In that empty case, `message` is `The Customer Product Report returned no rows, so the saved month was left in place.`
 
-Failure messages:
+If Acumatica rejects the login, the route returns that error's status and message. Any other failure is `502` with the thrown message, or `Could not check the Customer Product Report.` when there is no message. |
 
-| Status | Message |
-| --- | --- |
-| 401 | `Acumatica is not signed in. Check the API user in .env and try again.` |
-| 502 | The thrown error message, or `Could not sync this month.` |
-
-After a successful month, read the summary and notifications again. They change only for months that have been saved.
+After a changed month, read the summary again. A year that gains its first product-report rows switches `recordSource` from `SO` to `CM`.
 
 ## Web API
 
@@ -327,13 +366,8 @@ The web screen uses these routes. They use the same sign-in cookie or bearer tok
 
 | Path | Filters |
 | --- | --- |
-| `GET /api/customer-monitoring` | `year`, `branch`, `month`, `q`, `quiet`. Returns `orders`, `names`, `coverage`, `syncedAt`, `filters`, `submodules` |
-| `GET /api/customer-monitoring/lines` | `year`, `month`, `branch`. Machine lines for Machines and Analysis |
-| `GET /api/customer-monitoring/machines` | Catalog only |
-| `GET /api/customer-monitoring/order?nbr=` | One saved order |
-| `GET /api/customer-monitoring/analysis` | `year`, `branch`, `month`. Same analysis object as the phone |
-| `GET /api/customer-monitoring/ai` | Waiting status. No model |
-| `GET /api/customer-monitoring/modules` | `year`, `branch`, `month`. Lists `submodules` and `options` |
+| `GET /api/customer-monitoring?view=board` | `year`, `branch`, `months`, `itemClass`, `orderType`. Returns customers, metrics, branches, months, `itemClasses`, `orderTypes`, and `recordSource` |
+| `GET /api/customer-monitoring?view=orders` | Same filters, plus `q`, `page`, `pageSize` |
+| `GET /api/customer-monitoring?view=customer&id=` | Same filters. One customer, invoices, lines, and salespeople |
+| `GET /api/customer-monitoring/order?nbr=` | One invoice or sales order, including price, discount, item class, branch, salesperson, and created by |
 | `POST /api/customer-monitoring/sync` | `year`, `month`. Same write as the phone sync, without the `success` wrapper |
-
-`GET /api/customer-monitoring/modules` is the web list. `GET /api/mobile/customer-monitoring/modules` is the phone list.

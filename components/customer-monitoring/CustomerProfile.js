@@ -21,7 +21,7 @@ export default function CustomerProfile({
 }) {
     if (!profile) {
         if (error) return <p className="cm-error">{error}</p>;
-        return <p className="cm-note">{loading ? "Reading this customer's orders…" : "Choose a customer to read their analysis."}</p>;
+        return <p className="cm-note">{loading ? "Reading this customer's invoices…" : "Choose a customer to read their analysis."}</p>;
     }
 
     const monthRows = profile.months || [];
@@ -66,7 +66,7 @@ export default function CustomerProfile({
                                 <div>
                                     <strong>{line.description || line.inventoryId || "Item"}</strong>
                                     <span>
-                                        {line.inventoryId || "—"}
+                                        {line.itemClass && line.itemClass !== line.description ? line.itemClass : (line.inventoryId || "—")}
                                         {line.isMachine ? " · Machine" : ""}
                                         {fmtQty ? ` · ${fmtQty(line.qty)}` : ""}
                                     </span>
@@ -93,13 +93,13 @@ export default function CustomerProfile({
                     {orderCount > orders.length ? (
                         <p className="cm-note">Showing the {orders.length} newest of {fmtQty ? fmtQty(orderCount) : orderCount}.</p>
                     ) : null}
-                    {orders.length === 0 ? <p className="cm-note">No completed orders in this selection.</p> : (
+                    {orders.length === 0 ? <p className="cm-note">No invoices in this selection.</p> : (
                         <ul className="cm-order-menu">
                             {orders.map((order) => (
                                 <li key={order.orderNbr}>
                                     <button type="button" className="cm-order-line" onClick={() => onOpenOrder?.(order)}>
                                         <span>{fmtDate ? fmtDate(order.date) : order.date}</span>
-                                        <span>{order.orderNbr}</span>
+                                        <span>{order.orderType ? `${order.orderType} ` : ""}{order.orderNbr}</span>
                                         <span>{branchName ? (order.branchIds || []).map(branchName).join(", ") || "—" : ""}</span>
                                         <span>{fmtMoney ? fmtMoney(order.amount) : order.amount}</span>
                                     </button>

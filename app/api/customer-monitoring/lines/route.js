@@ -37,6 +37,8 @@ export async function GET(request) {
             branchId: line.branchId,
             inventoryId: line.inventoryId,
             description: line.description || "",
+            itemClass: line.itemClass || "",
+            reportClass: line.reportClass || line.itemClass || "",
             qty: Number(line.qty) || 0,
             amount: Number(line.amount) || 0,
             unlisted: Number(line.unlisted) === 1,

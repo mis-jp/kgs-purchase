@@ -1,4 +1,6 @@
 import { customerCard, orderCard } from "@/lib/mobile-monitoring";
+import { MySqlService } from "@/services/mysql";
+import { getRequestBranchAccess } from "@/lib/branch-access";
 import { loadMobileYear, mobileFail, mobileOk, mobileOptions } from "../_lib";
 
 export const dynamic = "force-dynamic";
@@ -15,13 +17,38 @@ export async function GET(request) {
         const row = (loaded.report.customers || []).find((item) => item.customerId === customerId);
         if (!row) return mobileFail(404, "Customer was not found in this saved year.");
         const held = (loaded.machines.customers || []).find((item) => item.customerId === customerId);
-        const orders = (loaded.report.orders || []).filter((order) => order.customerId === customerId).slice(0, 40);
+        let orders = (loaded.report.orders || []).filter((order) => order.customerId === customerId).slice(0, 40);
+        let salespeople = "";
+        if (loaded.productReport) {
+            const access = await getRequestBranchAccess(request);
+            const detail = await MySqlService.getCustomerMonitoringCustomerDetail({
+                year: loaded.year,
+                customerId,
+                branchIds: loaded.filters.branch,
+                months: loaded.filters.month ? [loaded.filters.month] : [],
+                allowedBranchIds: access?.allBranches ? null : (access?.branchIds || []),
+                itemClasses: loaded.filters.itemClass || [],
+                orderTypes: loaded.filters.orderType || [],
+            });
+            orders = (detail?.orders || []).map((order) => ({
+                orderType: order.orderType,
+                orderNbr: order.orderNbr,
+                date: order.date,
+                customerId: order.customerId,
+                branchIds: [order.branchId],
+                qty: Number(order.qty) || 0,
+                amount: Number(order.amount) || 0,
+            }));
+            salespeople = String(detail?.summary?.salespeople || "").trim();
+        }
         return mobileOk({
             year: loaded.year,
+            recordSource: loaded.recordSource || "",
             filters: loaded.filters,
             customer: {
                 ...customerCard(row),
                 customerStatus: loaded.names[customerId]?.customerStatus || "",
+                salespeople,
             },
             machinesBought: (held?.bought || []).slice(0, 40).map((item) => ({
                 inventoryId: item.inventoryId,

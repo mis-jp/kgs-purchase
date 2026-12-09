@@ -31,6 +31,7 @@ export async function GET(request) {
             inventoryId: row.inventoryId,
             name: row.name || "",
             itemClass: row.itemClass || "",
+            reportClass: row.reportClass || row.itemClass || "",
             month: row.month || "",
             branchId: String(row.branchId || "").trim().toUpperCase(),
             qty: Number(row.qty) || 0,

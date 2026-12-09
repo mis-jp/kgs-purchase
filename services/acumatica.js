@@ -1,4 +1,5 @@
 import { branchFromSalesOrderNumber } from "@/lib/customer-monitoring";
+import { linesFromProductWorkbook, PRODUCT_REPORT_COMPANY, productReportRequestBody } from "@/lib/customer-product-report";
 import { SALES_LOOKBACK_DAYS } from "@/lib/sales-velocity";
 import {
     aggregateBranchSales,
@@ -1055,6 +1056,32 @@ export const AcumaticaService = {
      * A single-branch order keeps the header Order Total. A mixed order is
      * split by line amount so branch cards add back to that total.
      */
+    /**
+     * One month of the Customer Product Report generic inquiry.
+     * The workbook is the same export the branch files were saved from.
+     */
+    async fetchCustomerProductReport({ cookie, startDate, endDate, customer = null, branch = null, itemClass = null }) {
+        const site = String(process.env.ACUMATICA_BASE_URL || "").replace(/\/$/, "");
+        const company = String(process.env.ACUMATICA_COMPANY || process.env.ACU_COMPANY || PRODUCT_REPORT_COMPANY).trim() || PRODUCT_REPORT_COMPANY;
+        const url = `${site}/ERP/Export/GenInqExcelQuery.axd?companyid=${encodeURIComponent(company)}`;
+        const res = await this.fetchWithRetry(url, cookie, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/x-www-form-urlencoded",
+                Accept: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/octet-stream, */*",
+            },
+            body: productReportRequestBody({ startDate, endDate, customer, branch, itemClass, company }),
+        });
+        const buffer = Buffer.from(await res.arrayBuffer());
+        if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
+            const preview = buffer.slice(0, 160).toString("utf8").replace(/\s+/g, " ").trim();
+            const err = new Error(preview ? `Customer Product Report did not return a workbook (${preview}).` : "Customer Product Report did not return a workbook.");
+            err.status = 502;
+            throw err;
+        }
+        return { lines: linesFromProductWorkbook(buffer), bytes: buffer.length };
+    },
+
     async fetchCompletedSalesOrders({ cookie, year, orderType = "SO", now = new Date() }) {
         const y = Number(year);
         const safeType = String(orderType || "SO").trim().toUpperCase();
