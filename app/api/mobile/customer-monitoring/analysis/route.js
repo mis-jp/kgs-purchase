@@ -12,6 +12,7 @@ export async function GET(request) {
         const loaded = await loadMobileYear(request);
         return mobileOk({
             year: loaded.year,
+            recordSource: loaded.recordSource || "",
             syncedAt: loaded.syncedAt,
             restricted: loaded.restricted,
             filters: loaded.filters,

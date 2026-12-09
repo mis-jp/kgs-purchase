@@ -3,7 +3,8 @@ import { AcumaticaService } from "@/services/acumatica";
 import { MySqlService } from "@/services/mysql";
 import { withAcumaticaCredential } from "@/lib/acumatica-system-auth";
 import { getSessionFromRequest } from "@/lib/session-store";
-import { branchFromSalesOrderNumber, customerMonitoringYears } from "@/lib/customer-monitoring";
+import { customerMonitoringYears } from "@/lib/customer-monitoring";
+import { productMonthFingerprint } from "@/lib/customer-product-report";
 import { clearCustomerMonitoringYear } from "@/lib/customer-monitoring-cache";
 
 export const dynamic = "force-dynamic";
@@ -25,84 +26,69 @@ export async function POST(request) {
             return NextResponse.json({ message: "Choose a month that has already started." }, { status: 400, ...NO_STORE });
         }
 
-        clearCustomerMonitoringYear(year);
         const monthKey = `${year}-${String(month).padStart(2, "0")}`;
         const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+        const startDate = `${monthKey}-01`;
+        const endDate = `${monthKey}-${String(lastDay).padStart(2, "0")}`;
+        clearCustomerMonitoringYear(year);
         const userCredential = getSessionFromRequest(request);
-        const orders = [];
-        const seen = new Set();
-        let skip = 0;
-        let guard = 0;
-        while (guard < 500) {
-            guard += 1;
-            const page = await withAcumaticaCredential(
-                userCredential,
-                (cookie) => AcumaticaService.fetchCompletedSalesOrderMonth({
-                    cookie,
-                    startDate: `${monthKey}-01`,
-                    endDate: `${monthKey}-${String(lastDay).padStart(2, "0")}`,
-                    orderType: "SO",
-                    skip,
-                    top: 200,
-                }),
-                { label: "CustomerMonitoring" }
-            );
-            if (!page) {
-                const err = new Error("Acumatica is not signed in. Check the API user in .env and try again.");
-                err.status = 401;
-                throw err;
-            }
-            for (const order of page.orders || []) {
-                if (seen.has(order.orderNbr)) continue;
-                seen.add(order.orderNbr);
-                orders.push({
-                    ...order,
-                    branchId: branchFromSalesOrderNumber(order.orderNbr),
-                    lines: [],
-                });
-            }
-            if (!page.hasMore) break;
-            const next = skip + 200;
-            if (next <= skip) break;
-            skip = next;
+        const report = await withAcumaticaCredential(
+            userCredential,
+            (cookie) => AcumaticaService.fetchCustomerProductReport({ cookie, startDate, endDate }),
+            { label: "CustomerProductReport" }
+        );
+        const lines = report?.lines || [];
+        const fingerprint = productMonthFingerprint(lines);
+        const previous = await MySqlService.getCustomerProductMonthMark(year, month);
+        const previousLines = Number(previous?.lineCount) || 0;
+        if (lines.length === 0 && previousLines > 0) {
+            await MySqlService.touchCustomerProductMonth(year, month);
+            clearCustomerMonitoringYear(year);
+            return NextResponse.json({
+                month: monthKey,
+                changed: false,
+                lines: previousLines,
+                orders: Number(previous?.invoiceCount) || 0,
+                message: "The Customer Product Report returned no rows, so the saved month was left in place.",
+                syncedAt: new Date().toISOString(),
+            }, NO_STORE);
+        }
+        if (previous && previous.fingerprint === fingerprint) {
+            await MySqlService.touchCustomerProductMonth(year, month);
+            clearCustomerMonitoringYear(year);
+            return NextResponse.json({
+                month: monthKey,
+                changed: false,
+                lines: lines.length,
+                orders: Number(previous.invoiceCount) || 0,
+                names: 0,
+                syncedAt: new Date().toISOString(),
+            }, NO_STORE);
         }
 
-        const saved = await MySqlService.replaceCustomerMonitoringMonth({ year, month, orders });
-        const missing = await MySqlService.listMonitoringCustomersMissingNames(orders.map((order) => order.customerId));
-        const named = [];
-        let cursor = 0;
-        async function nextName() {
-            while (cursor < missing.length) {
-                const id = missing[cursor];
-                cursor += 1;
-                try {
-                    const record = await withAcumaticaCredential(
-                        userCredential,
-                        (cookie) => AcumaticaService.fetchCustomerRecord(cookie, id),
-                        { label: "CustomerMonitoring" }
-                    );
-                    if (record?.customerId) named.push(record);
-                } catch (err) {
-                    console.warn("[CustomerMonitoring] name skipped:", id, err.message);
-                }
-            }
-        }
-        if (missing.length) {
-            await Promise.all(Array.from({ length: Math.min(4, missing.length) }, () => nextName()));
-            await MySqlService.upsertMonitoringCustomers(named);
-        }
-
+        const saved = await MySqlService.replaceCustomerProductLines({
+            startDate,
+            endDate,
+            lines,
+            source: "api",
+        });
+        const invoices = new Set(lines.filter((line) => {
+            const date = String(line.date || "").slice(0, 10);
+            return date >= startDate && date <= endDate && line.invoiceRef;
+        }).map((line) => `${line.orderType}|${line.invoiceRef}`));
         clearCustomerMonitoringYear(year);
         return NextResponse.json({
             month: monthKey,
-            orders: saved.orders,
+            changed: true,
             lines: saved.lines,
-            names: named.length,
+            previousLines,
+            orders: invoices.size,
+            names: 0,
             syncedAt: saved.syncedAt,
         }, NO_STORE);
     } catch (err) {
-        console.error("[Customer Monitoring Sync]", err);
+        console.error("[Customer Product Report Sync]", err);
         const status = err?.status || 502;
-        return NextResponse.json({ message: err.message || "Could not sync this month." }, { status, ...NO_STORE });
+        return NextResponse.json({ message: err.message || "Could not check the Customer Product Report." }, { status, ...NO_STORE });
     }
 }

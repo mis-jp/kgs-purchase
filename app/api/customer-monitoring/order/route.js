@@ -8,7 +8,7 @@ const NO_STORE = { headers: { "Cache-Control": "no-store" } };
 export async function GET(request) {
     try {
         const orderNbr = String(new URL(request.url).searchParams.get("nbr") || "").trim();
-        if (!/^[A-Za-z0-9-]{1,20}$/.test(orderNbr)) {
+        if (!/^[A-Za-z0-9-]{1,40}$/.test(orderNbr)) {
             return NextResponse.json({ message: "Order number is not valid." }, { status: 400, ...NO_STORE });
         }
         const order = await MySqlService.getCustomerMonitoringOrder(orderNbr);

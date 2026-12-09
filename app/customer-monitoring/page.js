@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchWithAuth } from "@/lib/api-client";
 import PaginationBar from "@/components/PaginationBar";
-import { customerMonitoringYears, isOwnBranchCustomer } from "@/lib/customer-monitoring";
+import { customerMonitoringYears, isOwnBranchCustomer, orderTypeLabel } from "@/lib/customer-monitoring";
 import { buildBookBrief, buildCustomerAnalysis, buildCustomerProfile, customerIsQuiet } from "@/lib/customer-analysis";
 import { buildMachineCoverage } from "@/lib/machines";
 import { buildSupplyGap, summarizeSupplies } from "@/lib/supply-gap";
@@ -20,7 +20,7 @@ const PAGE_SIZE = 25;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const TABS = [
     { id: "customers", label: "Customers", hint: "Who bought in this selection, who came back, and who has gone quiet." },
-    { id: "orders", label: "Orders", hint: "Completed sales orders, newest first. Open a row to read its lines." },
+    { id: "orders", label: "Orders", hint: "Invoices from the Customer Product Report, newest first. Open a row for the product, price, discount, and item class." },
     { id: "machines", label: "Machines", hint: "The equipment list compared with the machines customers actually bought." },
     { id: "analysis", label: "Analysis", hint: "The whole selection first: outside sales, our own branches, which series carry the orders, and who has gone quiet. Then one customer at a time." },
 ];
@@ -154,6 +154,12 @@ export default function CustomerMonitoringPage() {
     const pickerRef = useRef(null);
     const [branchQuery, setBranchQuery] = useState("");
     const [monthQuery, setMonthQuery] = useState("");
+    const [selectedClasses, setSelectedClasses] = useState([]);
+    const [classOpen, setClassOpen] = useState(false);
+    const [classQuery, setClassQuery] = useState("");
+    const [selectedTypes, setSelectedTypes] = useState([]);
+    const [typeOpen, setTypeOpen] = useState(false);
+    const [typeQuery, setTypeQuery] = useState("");
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
     const [payload, setPayload] = useState(null);
@@ -177,18 +183,20 @@ export default function CustomerMonitoringPage() {
     const [supplyRows, setSupplyRows] = useState([]);
     const [suppliesReady, setSuppliesReady] = useState(false);
     const [supplyWarning, setSupplyWarning] = useState("");
-    const filterKey = `${year}|${selected.join(",")}|${selectedMonths.join(",")}|${reloadKey}`;
+    const filterKey = `${year}|${selected.join(",")}|${selectedMonths.join(",")}|${selectedClasses.join("|")}|${selectedTypes.join("|")}|${reloadKey}`;
 
     useEffect(() => {
         const controller = new AbortController();
         const params = new URLSearchParams({ year: String(year), view: "board" });
         if (selected.length) params.set("branch", selected.join(","));
         if (selectedMonths.length) params.set("months", selectedMonths.join(","));
+        if (selectedClasses.length) params.set("itemClass", selectedClasses.join(","));
+        if (selectedTypes.length) params.set("orderType", selectedTypes.join(","));
         setLoading(true);
         fetchWithAuth(`/api/customer-monitoring?${params}`, { signal: controller.signal })
             .then(async (res) => {
                 const data = await res.json().catch(() => ({}));
-                if (!res.ok) throw new Error(data.message || "Could not load saved sales orders.");
+                if (!res.ok) throw new Error(data.message || "Could not load the Customer Product Report.");
                 if (controller.signal.aborted) return;
                 setPayload(data);
                 setError("");
@@ -196,7 +204,7 @@ export default function CustomerMonitoringPage() {
             })
             .catch((err) => {
                 if (controller.signal.aborted || err?.name === "AbortError") return;
-                setError(friendlyLoadError(err.message, "Could not load saved sales orders."));
+                setError(friendlyLoadError(err.message, "Could not load the Customer Product Report."));
                 setLoading(false);
             });
         return () => controller.abort();
@@ -218,6 +226,8 @@ export default function CustomerMonitoringPage() {
         });
         if (selected.length) params.set("branch", selected.join(","));
         if (selectedMonths.length) params.set("months", selectedMonths.join(","));
+        if (selectedClasses.length) params.set("itemClass", selectedClasses.join(","));
+        if (selectedTypes.length) params.set("orderType", selectedTypes.join(","));
         if (orderQuery) params.set("q", orderQuery);
         setOrdersState({ rows: [], total: 0, loading: true });
         fetchWithAuth(`/api/customer-monitoring?${params}`, { signal: controller.signal })
@@ -233,20 +243,22 @@ export default function CustomerMonitoringPage() {
                 setError(err.message || "Could not load orders.");
             });
         return () => controller.abort();
-    }, [tab, year, selected, selectedMonths, page, orderQuery, reloadKey]);
+    }, [tab, year, selected, selectedMonths, selectedClasses, selectedTypes, page, orderQuery, reloadKey]);
 
     useEffect(() => {
-        if (!menuOpen && !yearOpen && !monthOpen) return undefined;
+        if (!menuOpen && !yearOpen && !monthOpen && !classOpen && !typeOpen) return undefined;
         function onPointerDown(event) {
             if (!pickerRef.current?.contains(event.target)) {
                 setMenuOpen(false);
                 setYearOpen(false);
                 setMonthOpen(false);
+                setClassOpen(false);
+                setTypeOpen(false);
             }
         }
         document.addEventListener("mousedown", onPointerDown);
         return () => document.removeEventListener("mousedown", onPointerDown);
-    }, [menuOpen, yearOpen, monthOpen]);
+    }, [menuOpen, yearOpen, monthOpen, classOpen, typeOpen]);
 
     useEffect(() => {
         let cancel = false;
@@ -354,12 +366,16 @@ export default function CustomerMonitoringPage() {
     const scopedLines = useMemo(() => {
         const pickedMonths = new Set(selectedMonths);
         const pickedBranches = new Set(selected);
+        const pickedClasses = new Set(selectedClasses.map((item) => item.toLowerCase()));
+        const pickedTypes = new Set(selectedTypes);
         return machineLines.filter((line) => {
             if (pickedMonths.size && !pickedMonths.has(String(line.date).slice(5, 7))) return false;
             if (pickedBranches.size && !pickedBranches.has(String(line.branchId || "").toUpperCase())) return false;
+            if (pickedClasses.size && !pickedClasses.has(String(line.reportClass || line.itemClass || "").toLowerCase())) return false;
+            if (pickedTypes.size && line.orderType && !pickedTypes.has(String(line.orderType).toUpperCase())) return false;
             return true;
         });
-    }, [machineLines, selectedMonths, selected]);
+    }, [machineLines, selectedMonths, selected, selectedClasses, selectedTypes]);
 
     const machines = useMemo(
         () => buildMachineCoverage(catalog, scopedLines, { branchIds: selected }),
@@ -390,13 +406,17 @@ export default function CustomerMonitoringPage() {
     const scopedSupplies = useMemo(() => {
         const pickedMonths = new Set(selectedMonths.map((id) => `${year}-${id}`));
         const pickedBranches = new Set(selected);
+        const pickedClasses = new Set(selectedClasses.map((item) => item.toLowerCase()));
+        const pickedTypes = new Set(selectedTypes);
         return supplyRows.filter((line) => {
             const month = String(line.month || line.lastDate || "").slice(0, 7);
             if (pickedMonths.size && !pickedMonths.has(month)) return false;
             if (pickedBranches.size && !pickedBranches.has(String(line.branchId || "").toUpperCase())) return false;
+            if (pickedClasses.size && !pickedClasses.has(String(line.reportClass || line.itemClass || "").toLowerCase())) return false;
+            if (pickedTypes.size && line.orderType && !pickedTypes.has(String(line.orderType).toUpperCase())) return false;
             return true;
         });
-    }, [supplyRows, selectedMonths, selected, year]);
+    }, [supplyRows, selectedMonths, selected, selectedClasses, selectedTypes, year]);
 
     const analysis = useMemo(() => {
         if (!payload?.metrics) return null;
@@ -435,10 +455,27 @@ export default function CustomerMonitoringPage() {
     const selectionMatches = Boolean(payload)
         && Number(payload.filters?.year) === year
         && [...(payload.filters?.branch || [])].sort().join(",") === [...selected].sort().join(",")
-        && [...appliedMonths].sort().join(",") === [...selectedMonths].sort().join(",");
+        && [...appliedMonths].sort().join(",") === [...selectedMonths].sort().join(",")
+        && [...(payload.filters?.itemClass || [])].sort().join("|") === [...selectedClasses].sort().join("|")
+        && [...(payload.filters?.orderType || [])].sort().join("|") === [...selectedTypes].sort().join("|");
     const branchChoices = selectionMatches ? (payload?.branches || []) : [];
-    const visibleBranches = branchChoices.filter((row) => branchName(row.branchId).toLowerCase().includes(branchQuery.trim().toLowerCase()));
-    const selectionLabel = selectionLabelFor(selected, branchChoices.length, "All branches", selected.length === 1 ? branchName(selected[0]) : "");
+    const branchLabels = {};
+    for (const row of payload?.branches || []) {
+        if (row.branchName) branchLabels[String(row.branchId || "").toUpperCase()] = row.branchName;
+    }
+    function showBranch(id) {
+        return branchLabels[String(id || "").toUpperCase()] || branchName(id);
+    }
+    const classChoices = selectionMatches ? (payload?.itemClasses || []) : [];
+    const visibleClasses = classChoices.filter((row) => String(row.itemClass || "").toLowerCase().includes(classQuery.trim().toLowerCase()));
+    const classLabel = selectionLabelFor(selectedClasses, classChoices.length, "All item classes", selectedClasses.length === 1 ? selectedClasses[0] : "");
+    const typeChoices = selectionMatches ? (payload?.orderTypes || []) : [];
+    const visibleTypes = typeChoices.filter((row) => orderTypeLabel(row.orderType).toLowerCase().includes(typeQuery.trim().toLowerCase()));
+    const typeLabel = selectionLabelFor(selectedTypes, typeChoices.length, "All documents", selectedTypes.length === 1 ? orderTypeLabel(selectedTypes[0]) : "");
+    const recordSource = payload?.recordSource === "SO" ? "SO" : payload?.recordSource === "CM" ? "CM" : "";
+    const sourceText = recordSource === "SO" ? "SO · completed sales orders" : "CM · Customer Product Report";
+    const visibleBranches = branchChoices.filter((row) => showBranch(row.branchId).toLowerCase().includes(branchQuery.trim().toLowerCase()));
+    const selectionLabel = selectionLabelFor(selected, branchChoices.length, "All branches", selected.length === 1 ? showBranch(selected[0]) : "");
     const monthTotals = new Map((selectionMatches ? payload?.yearMonths || [] : []).map((row) => [String(row.month).slice(5, 7), row]));
     const visibleMonths = monthChoices
         .map((item) => ({
@@ -490,6 +527,8 @@ export default function CustomerMonitoringPage() {
         const params = new URLSearchParams({ year: String(year), view: "customer", id: focusId });
         if (selected.length) params.set("branch", selected.join(","));
         if (selectedMonths.length) params.set("months", selectedMonths.join(","));
+        if (selectedClasses.length) params.set("itemClass", selectedClasses.join(","));
+        if (selectedTypes.length) params.set("orderType", selectedTypes.join(","));
         setProfileLoading(true);
         setProfileError("");
         fetchWithAuth(`/api/customer-monitoring?${params}`, { signal: controller.signal })
@@ -518,7 +557,9 @@ export default function CustomerMonitoringPage() {
             ? (supplyGap.clients.find((item) => item.customerId === focusId) || null)
             : undefined;
         return buildCustomerProfile({
-            customer: loaded ? { ...row, ...loaded.customer } : row,
+            customer: loaded
+                ? { ...row, ...loaded.customer, recordSource: loaded.recordSource || recordSource }
+                : { ...row, recordSource },
             record: loaded ? loaded.record : null,
             months: loaded ? (loaded.months || []) : null,
             branches: loaded ? (loaded.branches || []) : [],
@@ -529,7 +570,7 @@ export default function CustomerMonitoringPage() {
             book: { ...outsideBook, rank },
             gap: loaded ? gapClient : undefined,
         });
-    }, [shownCustomers, focusId, profilePayload, supplyGap, outsideBook, year, quietDays]);
+    }, [shownCustomers, focusId, profilePayload, supplyGap, outsideBook, year, quietDays, recordSource]);
     const profileMatches = query.trim()
         ? shownCustomers
             .filter((row) => `${row.customerId} ${row.customerName || ""}`.toLowerCase().includes(query.trim().toLowerCase()))
@@ -538,14 +579,14 @@ export default function CustomerMonitoringPage() {
     const statusLine = syncing
         ? `Syncing ${syncLabel} from Acumatica…`
         : !ready && !error
-            ? `Loading completed sales orders for ${year}…`
+            ? `Loading customers for ${year}…`
             : ready && payload?.restricted
                 ? payload.message
                 : ready && yearOrders
-                    ? `${year} · ${fmtQty(yearOrders)} completed orders on file${payload?.syncedAt ? ` · saved ${savedWhen(payload.syncedAt)}` : ""}. A branch is the letter series on the order number.`
+                    ? `${year} · ${sourceText} · ${fmtQty(yearOrders)} documents on file${payload?.syncedAt ? ` · saved ${savedWhen(payload.syncedAt)}` : ""}.`
                     : ready
-                        ? `No completed sales orders are saved for ${year}.`
-                        : (error || `Could not load saved sales orders for ${year}.`);
+                        ? `No ${recordSource === "SO" ? "completed sales orders" : "Customer Product Report rows"} are saved for ${year}.`
+                        : (error || `Could not load the Customer Product Report for ${year}.`);
 
     const focusIndex = shownCustomers.findIndex((row) => row.customerId === focusId);
     const focusLoaded = profilePayload?.customer?.customerId === focusId ? profilePayload : null;
@@ -637,10 +678,10 @@ export default function CustomerMonitoringPage() {
         try {
             const res = await fetchWithAuth(`/api/customer-monitoring/order?nbr=${encodeURIComponent(row.orderNbr)}`);
             const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.message || "Could not load the sales order.");
+            if (!res.ok) throw new Error(data.message || "Could not load this invoice.");
             setDetail({ kind: "order", row, order: data.order });
         } catch (err) {
-            setDetailError(err.message || "Could not load the sales order.");
+            setDetailError(err.message || "Could not load this invoice.");
         } finally {
             setDetailLoading(false);
         }
@@ -655,7 +696,7 @@ export default function CustomerMonitoringPage() {
     const openCustomerData = openCustomerId && profilePayload?.customer?.customerId === openCustomerId ? profilePayload : null;
     const openCustomerProfile = profile?.customerId === openCustomerId ? profile : null;
     const searchPlaceholder = tab === "orders"
-        ? "Search order, name, or customer"
+        ? "Search invoice, customer, or product"
         : tab === "machines"
             ? "Search machine or customer"
             : "Search customer name or id";
@@ -698,7 +739,7 @@ export default function CustomerMonitoringPage() {
                                             onClick={() => openCustomer(row)}
                                         >
                                             <strong>{row.customerName || row.customerId}</strong>
-                                            <span>{row.customerId} · {fmtMoney(row.orderTotal)}</span>
+                                            <span>{row.customerName && row.customerName !== row.customerId ? `${row.customerId} · ` : ""}{fmtMoney(row.orderTotal)}</span>
                                         </button>
                                     )) : <p>No customer matches “{query.trim()}”.</p>}
                                 </div>
@@ -722,7 +763,7 @@ export default function CustomerMonitoringPage() {
                             </button>
                         ))}
                     </nav>
-                    <div className="cm-filter-row cm-scope" aria-label="Year, branch, and month" ref={pickerRef} data-tour="toolbar">
+                    <div className="cm-filter-row cm-scope" aria-label="Year, branch, month, item class, and document" ref={pickerRef} data-tour="toolbar">
                         <div className="cm-filter">
                             <span>Year</span>
                         <SelectionMenu
@@ -733,6 +774,8 @@ export default function CustomerMonitoringPage() {
                                 setYearOpen((open) => !open);
                                 setMonthOpen(false);
                                 setMenuOpen(false);
+                                setClassOpen(false);
+                                setTypeOpen(false);
                             }}
                         >
                             {years.map((item) => (
@@ -746,6 +789,8 @@ export default function CustomerMonitoringPage() {
                                         setYear(item);
                                         setSelected([]);
                                         setSelectedMonths([]);
+                                        setSelectedClasses([]);
+                                        setSelectedTypes([]);
                                         setAccountStatus("");
                                         setPage(1);
                                         setYearOpen(false);
@@ -772,6 +817,8 @@ export default function CustomerMonitoringPage() {
                                 setMenuOpen((open) => !open);
                                 setYearOpen(false);
                                 setMonthOpen(false);
+                                setClassOpen(false);
+                                setTypeOpen(false);
                             }}
                             onSelectAll={() => {
                                 setSelected(visibleBranches.map((row) => row.branchId));
@@ -783,7 +830,7 @@ export default function CustomerMonitoringPage() {
                             {visibleBranches.map((row) => (
                                 <label key={row.branchId} className={selected.includes(row.branchId) ? "is-on" : ""}>
                                     <input type="checkbox" checked={selected.includes(row.branchId)} onChange={() => { setPage(1); setSelected((current) => toggleSelection(current, row.branchId)); }} />
-                                    <span>{branchName(row.branchId)}</span>
+                                    <span>{showBranch(row.branchId)}</span>
                                     <span className="cm-menu-meta"><em>{fmtQty(row.orders)}</em></span>
                                 </label>
                             ))}
@@ -800,6 +847,8 @@ export default function CustomerMonitoringPage() {
                                 setMonthOpen((open) => !open);
                                 setYearOpen(false);
                                 setMenuOpen(false);
+                                setClassOpen(false);
+                                setTypeOpen(false);
                             }}
                             onSelectAll={() => {
                                 setSelectedMonths(visibleMonths.filter((item) => !item.future).map((item) => item.id));
@@ -829,13 +878,75 @@ export default function CustomerMonitoringPage() {
                             ))}
                         </SelectionMenu>
                         </div>
-                        {selected.length || selectedMonths.length || segment !== "all" || accountStatus || query.trim() || quietDays !== 45 || machineMode !== "machines" || machineFamily || monthActivity || branchSpan || equipment || supplyKind !== "all" ? (
+                        <div className="cm-filter">
+                            <span>Item class</span>
+                        <SelectionMenu
+                            label={classLabel}
+                            open={classOpen}
+                            query={classQuery}
+                            onQuery={setClassQuery}
+                            onToggle={() => {
+                                setClassOpen((open) => !open);
+                                setYearOpen(false);
+                                setMenuOpen(false);
+                                setMonthOpen(false);
+                                setTypeOpen(false);
+                            }}
+                            onSelectAll={() => {
+                                setSelectedClasses(visibleClasses.map((row) => row.itemClass));
+                                setPage(1);
+                            }}
+                            onClear={() => { setSelectedClasses([]); setPage(1); }}
+                            empty={!ready ? "Loading item classes…" : visibleClasses.length === 0 ? (classQuery.trim() ? "No item classes match." : "No item classes in this year.") : ""}
+                        >
+                            {visibleClasses.map((row) => (
+                                <label key={row.itemClass} className={selectedClasses.includes(row.itemClass) ? "is-on" : ""}>
+                                    <input type="checkbox" checked={selectedClasses.includes(row.itemClass)} onChange={() => { setPage(1); setSelectedClasses((current) => toggleSelection(current, row.itemClass)); }} />
+                                    <span>{row.itemClass}</span>
+                                    <span className="cm-menu-meta"><em>{fmtQty(row.lines)}</em></span>
+                                </label>
+                            ))}
+                        </SelectionMenu>
+                        </div>
+                        <div className="cm-filter">
+                            <span>Document</span>
+                        <SelectionMenu
+                            label={typeLabel}
+                            open={typeOpen}
+                            query={typeQuery}
+                            onQuery={setTypeQuery}
+                            onToggle={() => {
+                                setTypeOpen((open) => !open);
+                                setYearOpen(false);
+                                setMenuOpen(false);
+                                setMonthOpen(false);
+                                setClassOpen(false);
+                            }}
+                            onSelectAll={() => {
+                                setSelectedTypes(visibleTypes.map((row) => row.orderType));
+                                setPage(1);
+                            }}
+                            onClear={() => { setSelectedTypes([]); setPage(1); }}
+                            empty={!ready ? "Loading documents…" : visibleTypes.length === 0 ? (typeQuery.trim() ? "No documents match." : "No documents in this year.") : ""}
+                        >
+                            {visibleTypes.map((row) => (
+                                <label key={row.orderType} className={selectedTypes.includes(row.orderType) ? "is-on" : ""}>
+                                    <input type="checkbox" checked={selectedTypes.includes(row.orderType)} onChange={() => { setPage(1); setSelectedTypes((current) => toggleSelection(current, row.orderType)); }} />
+                                    <span>{orderTypeLabel(row.orderType)}</span>
+                                    <span className="cm-menu-meta"><em>{fmtQty(row.orders)}</em></span>
+                                </label>
+                            ))}
+                        </SelectionMenu>
+                        </div>
+                        {selected.length || selectedMonths.length || selectedClasses.length || selectedTypes.length || segment !== "all" || accountStatus || query.trim() || quietDays !== 45 || machineMode !== "machines" || machineFamily || monthActivity || branchSpan || equipment || supplyKind !== "all" ? (
                             <button
                                 type="button"
                                 className="cm-clear-filters"
                                 onClick={() => {
                                     setSelected([]);
                                     setSelectedMonths([]);
+                                    setSelectedClasses([]);
+                                    setSelectedTypes([]);
                                     setSegment("all");
                                     setAccountStatus("");
                                     setQuery("");
@@ -865,14 +976,14 @@ export default function CustomerMonitoringPage() {
                     <h2>Sales</h2>
                     <div className="db-stats">
                     <button type="button" className={`db-stat-card cm-stat${tab === "orders" ? " is-on" : ""}`} onClick={() => chooseTab("orders", { scroll: true })}>
-                        <span className="db-stat-label">Completed orders</span>
+                        <span className="db-stat-label">Invoices</span>
                         <span className="db-stat-value">{statValue(metrics.orders, fmtQty)}</span>
                         <span className="db-stat-sub">{year} · {selectionLabel}</span>
                     </button>
                     <button type="button" className={`db-stat-card cm-stat${tab === "analysis" && supplyKind === "all" ? " is-on" : ""}`} onClick={() => { setSupplyKind("all"); chooseTab("analysis", { scroll: true }); }}>
                         <span className="db-stat-label">Outside sales</span>
                         <span className="db-stat-value">{ready && book ? fmtMoney(book.outsideSales) : statValue(metrics.orderTotal, fmtMoney)}</span>
-                        <span className="db-stat-sub">{ready && book ? `Average ${fmtMoney(book.averageOrder)} · ${book.pace}` : "Completed orders in this selection"}</span>
+                        <span className="db-stat-sub">{ready && book ? `Average ${fmtMoney(book.averageOrder)} · ${book.pace}` : "Invoices in this selection"}</span>
                     </button>
                     <button type="button" className="db-stat-card cm-stat" onClick={() => chooseTab("orders", { scroll: true })}>
                         <span className="db-stat-label">Units</span>
@@ -894,7 +1005,7 @@ export default function CustomerMonitoringPage() {
                         }}
                     >
                         <span className="db-stat-label">Leading branch</span>
-                        <span className="db-stat-value is-name">{ready && book?.leadingBranch ? branchName(book.leadingBranch.branchId) : statValue("", () => "—")}</span>
+                        <span className="db-stat-value is-name">{ready && book?.leadingBranch ? showBranch(book.leadingBranch.branchId) : statValue("", () => "—")}</span>
                         <span className="db-stat-sub">{ready && book?.leadingBranch ? `${Math.round(book.leadingBranch.share * 100)}% · ${fmtMoney(book.leadingBranch.orderTotal)}` : "Opens that branch series"}</span>
                     </button>
                     <button
@@ -924,7 +1035,7 @@ export default function CustomerMonitoringPage() {
                     <button type="button" className={`db-stat-card cm-stat${tab === "customers" && segment === "followup" ? " is-on" : ""}`} onClick={() => { setSegment("followup"); chooseTab("customers", { scroll: true }); }}>
                         <span className="db-stat-label">Follow-up</span>
                         <span className="db-stat-value">{ready && book ? fmtQty(book.quietCustomers) : statValue(metrics.quietCustomers, fmtQty)}</span>
-                        <span className="db-stat-sub">{ready && book ? `${fmtMoney(book.quietSales)} · past ${quietDays} days` : `No completed order in ${quietDays} days`}</span>
+                        <span className="db-stat-sub">{ready && book ? `${fmtMoney(book.quietSales)} · past ${quietDays} days` : `No invoice in ${quietDays} days`}</span>
                     </button>
                     <button type="button" className={`db-stat-card cm-stat${tab === "customers" && segment === "stopped" ? " is-on" : ""}`} onClick={() => { setSegment("stopped"); chooseTab("customers", { scroll: true }); }}>
                         <span className="db-stat-label">Stopped returning</span>
@@ -1115,19 +1226,19 @@ export default function CustomerMonitoringPage() {
                                 </select>
                             </div>
                         </div>
-                        <p className="cm-note">Follow-up days change who counts as quiet. Supplies chooses the gap list. Year, branch, and month set the whole selection.</p>
+                        <p className="cm-note">Follow-up days change who counts as quiet. Supplies chooses the gap list. Year, branch, month, and item class set the whole selection.</p>
                     </section>
                     ) : null}
                     {tab === "orders" ? (
                     <section>
                         <h2>This list</h2>
-                        <p className="cm-note">Completed orders for {year}, {selectionLabel.toLowerCase()}, {monthLabel.toLowerCase()}. Search matches the order number, the customer name, or the customer id. Open a row for its lines.</p>
+                        <p className="cm-note">Invoices from the Customer Product Report for {year}, {selectionLabel.toLowerCase()}, {monthLabel.toLowerCase()}{selectedClasses.length ? `, ${classLabel.toLowerCase()}` : ""}. Search matches the invoice, customer, product, or item class. Open a row for its lines.</p>
                     </section>
                     ) : null}
                     {tab === "machines" ? (
                     <section>
                         <h2>This list</h2>
-                        <p className="cm-note">Catalog, by client, not sold, and supplies only are on the list. Family narrows it. Year, branch, and month still apply.</p>
+                        <p className="cm-note">Catalog, by client, not sold, and supplies only are on the list. Family narrows it. Year, branch, month, and item class still apply.</p>
                     </section>
                     ) : null}
                 </div>
@@ -1137,13 +1248,13 @@ export default function CustomerMonitoringPage() {
                 <details className="cm-guide" data-tour="cm-guide">
                     <summary>How to read this page</summary>
                     <ol>
-                        <li><strong>Year, branch, and month</strong> stay at the top and change every total. A branch is the letter series on the order number, such as BCD. Clear filters puts the whole saved year back.</li>
+                        <li><strong>Year, branch, month, and item class</strong> stay at the top and change every total. A branch is the selling branch on the Customer Product Report, such as Tacloban. Clear filters puts the whole saved year back.</li>
                         <li><strong>The cards</strong> are grouped as sales, customers, and equipment. Click one to open that list. The highlighted card is the list you are on.</li>
-                        <li><strong>Filters under the cards</strong> match the tab you are on. Customer filters shape the customer list. On Analysis, follow-up days and the supply choice change that reading. Year, branch, and month change every total.</li>
-                        <li><strong>Orders</strong> are completed sales orders, newest first. Open a row for its lines.</li>
+                        <li><strong>Filters under the cards</strong> match the tab you are on. Customer filters shape the customer list. On Analysis, follow-up days and the supply choice change that reading. Year, branch, month, and item class change every total.</li>
+                        <li><strong>Orders</strong> are invoices from the Customer Product Report, newest first. Open a row for the product, price, discount, and item class.</li>
                         <li><strong>Machines</strong> compares the equipment list with the machines customers bought on the saved lines.</li>
                         <li><strong>Analysis</strong> reads the whole selection, then one customer. The links under the guide jump to the overview, that customer, the months, or the supply gap. Search at the top switches the customer and does not change the totals. Previous and next walk the ranking.</li>
-                        <li><strong>Sync</strong> pulls completed sales orders from Acumatica, one month at a time. A month without a saved mark is missing from every total.</li>
+                        <li><strong>Sync</strong> checks the Customer Product Report in Acumatica, one month at a time, and saves only the months that have new rows.</li>
                     </ol>
                 </details>
                 {error ? <p className="cm-error">{error}</p> : null}
@@ -1156,7 +1267,7 @@ export default function CustomerMonitoringPage() {
                         <p>
                             {yearOrders
                                 ? "Clear the branch or month to see the rest of the saved year."
-                                : "Sync pulls completed sales orders from Acumatica, one month at a time. Customers, orders, machines, and analysis all read that saved year."}
+                                : "Sync checks the Customer Product Report in Acumatica, one month at a time. Customers, orders, machines, and analysis all read the saved report."}
                         </p>
                     </div>
                 ) : null}
@@ -1173,7 +1284,7 @@ export default function CustomerMonitoringPage() {
                             brief={book}
                             fmtMoney={fmtMoney}
                             fmtQty={fmtQty}
-                            branchName={branchName}
+                            branchName={showBranch}
                             onOpenCustomer={openCustomer}
                             onSelectBranch={(branchId) => {
                                 setSelected([branchId]);
@@ -1201,7 +1312,7 @@ export default function CustomerMonitoringPage() {
                                 fmtMoney={fmtMoney}
                                 fmtQty={fmtQty}
                                 fmtDate={fmtDate}
-                                branchName={branchName}
+                                branchName={showBranch}
                             />
                         </article>
                         <AnalysisBoard
@@ -1212,7 +1323,7 @@ export default function CustomerMonitoringPage() {
                             loadingMachines={!machineSalesReady}
                             fmtMoney={fmtMoney}
                             fmtQty={fmtQty}
-                            branchName={branchName}
+                            branchName={showBranch}
                         />
                         <GapBoard
                             customers={[...(payload?.houseAccounts || []), ...shownCustomers]}
@@ -1294,9 +1405,12 @@ export default function CustomerMonitoringPage() {
                                             <td>
                                                 <div className="cm-person">
                                                     <strong>{row.customerName || "No name saved"}</strong>
-                                                    <span>{row.customerId}{row.customerStatus ? ` · ${row.customerStatus}` : ""}</span>
+                                                    {row.customerStatus || (row.customerId && row.customerId !== row.customerName) ? (
+                                                        <span>{[row.customerId !== row.customerName ? row.customerId : "", row.customerStatus].filter(Boolean).join(" · ")}</span>
+                                                    ) : null}
                                                     <span className="cm-person-tags">
                                                         <em className={`cm-badge ${row.orders >= 2 ? "is-repeat" : "is-once"}`}>{row.orders >= 2 ? "Repeat" : "One-time"}</em>
+                                                        {(row.orderTypes || []).map((type) => <em key={type} className="cm-badge">{orderTypeLabel(type)}</em>)}
                                                         {customerIsQuiet(row, quietDays) ? <em className="cm-badge">Follow-up</em> : null}
                                                         {machineSalesReady ? (
                                                             <em className={`cm-badge ${machineBuyerIds.has(row.customerId) ? "is-machine" : "is-supply"}`}>
@@ -1306,7 +1420,7 @@ export default function CustomerMonitoringPage() {
                                                     </span>
                                                 </div>
                                             </td>
-                                            <td>{(row.branches || []).map(branchName).join(", ") || "—"}</td>
+                                            <td>{(row.branches || []).map(showBranch).join(", ") || "—"}</td>
                                             <td>{fmtDate(row.lastOrderDate)}</td>
                                             <td className="cm-num">
                                                 <div className="cm-days">
@@ -1326,7 +1440,7 @@ export default function CustomerMonitoringPage() {
 
                 {showWork && tab === "orders" ? (
                     <>
-                        <p className="cm-note">{ordersState.loading ? "Loading this page of orders…" : `${fmtQty(ordersState.total)} completed orders, newest first. Open a row for the lines.`}</p>
+                        <p className="cm-note">{ordersState.loading ? "Loading this page of invoices…" : `${fmtQty(ordersState.total)} invoices, newest first. Open a row for the products.`}</p>
                         <div className="db-table-wrap">
                             <table className="db-table db-table--fit cm-order-table">
                                 <thead>
@@ -1341,19 +1455,19 @@ export default function CustomerMonitoringPage() {
                                 </thead>
                                 <tbody>
                                     {ordersState.rows.length === 0 ? (
-                                        <tr><td colSpan={6}>{ordersState.loading ? "Loading orders…" : orderQuery ? `No orders match “${orderQuery}”.` : "No completed orders in this year, branch, and month."}</td></tr>
+                                        <tr><td colSpan={6}>{ordersState.loading ? "Loading invoices…" : orderQuery ? `No invoices match “${orderQuery}”.` : "No invoices in this year, branch, month, and item class."}</td></tr>
                                     ) : null}
                                     {ordersState.rows.map((row) => (
                                         <tr key={`${row.orderType}-${row.orderNbr}`} className="cm-row" onClick={() => openOrder(row)}>
                                             <td>{fmtDate(row.date)}</td>
-                                            <td>{row.orderNbr}</td>
+                                            <td>{row.orderType ? `${row.orderType} ` : ""}{row.orderNbr}</td>
                                             <td>
                                                 <div className="cm-person">
                                                     <strong>{row.customerName || row.customerId || "—"}</strong>
-                                                    {row.customerName ? <span>{row.customerId}</span> : null}
+                                                    {row.customerName && row.customerName !== row.customerId ? <span>{row.customerId}</span> : null}
                                                 </div>
                                             </td>
-                                            <td>{(row.branchIds || []).map(branchName).join(", ") || "—"}</td>
+                                            <td>{(row.branchIds || []).map(showBranch).join(", ") || "—"}</td>
                                             <td className="cm-num">{fmtQty(row.qty)}</td>
                                             <td className="cm-num">{fmtMoney(row.amount)}</td>
                                         </tr>
@@ -1370,7 +1484,7 @@ export default function CustomerMonitoringPage() {
                         <header>
                             <div>
                                 <strong>{detail.kind === "order" ? detail.row.orderNbr : (detail.row.customerName || detail.row.customerId)}</strong>
-                                <p>{detail.kind === "order" ? "Completed sales order" : detail.row.customerId}</p>
+                                <p>{detail.kind === "order" ? `${orderTypeLabel(detail.order?.orderType || detail.row.orderType)} · ${sourceText}` : `${sourceText}${(detail.row.orderTypes || []).length ? ` · ${(detail.row.orderTypes || []).map(orderTypeLabel).join(", ")}` : ""}`}</p>
                             </div>
                             <button type="button" onClick={() => setDetail(null)} aria-label="Close details">×</button>
                         </header>
@@ -1388,36 +1502,43 @@ export default function CustomerMonitoringPage() {
                                     fmtMoney={fmtMoney}
                                     fmtQty={fmtQty}
                                     fmtDate={fmtDate}
-                                    branchName={branchName}
+                                    branchName={showBranch}
                                 />
                             </div>
                         ) : null}
                         {detail.kind === "order" && detail.order ? (
                             <div className="cm-detail-body">
                                 <dl className="cm-facts">
-                                    <div><dt>Customer</dt><dd>{detail.order.customerId}{names[detail.order.customerId]?.customerName ? ` · ${names[detail.order.customerId].customerName}` : ""}</dd></div>
-                                    <div><dt>Date</dt><dd>{fmtDate(detail.order.date)} · {detail.order.status}</dd></div>
+                                    <div><dt>Customer</dt><dd>{detail.order.customerName || names[detail.order.customerId]?.customerName || detail.order.customerId}</dd></div>
+                                    <div><dt>Document</dt><dd>{orderTypeLabel(detail.order.orderType)} · {detail.order.status || "—"}</dd></div>
+                                    <div><dt>Date</dt><dd>{fmtDate(detail.order.date)}</dd></div>
+                                    <div><dt>Branch</dt><dd>{detail.order.branchName || showBranch(detail.order.branchId)}</dd></div>
                                     <div><dt>Total</dt><dd>{fmtMoney(detail.order.orderTotal)} · qty {fmtQty(detail.order.orderedQty)}</dd></div>
-                                    {detail.order.customerOrder ? <div><dt>Customer order</dt><dd>{detail.order.customerOrder}</dd></div> : null}
+                                    {detail.order.salesperson ? <div><dt>Salesperson</dt><dd>{detail.order.salesperson}</dd></div> : null}
+                                    {detail.order.createdBy ? <div><dt>Created by</dt><dd>{detail.order.createdBy}</dd></div> : null}
                                 </dl>
                                 <h3>Lines</h3>
-                                <table className="db-table">
+                                <table className="db-table cm-line-table">
                                     <thead>
                                         <tr>
-                                            <th>Item</th>
+                                            <th>Product</th>
+                                            <th>Item class</th>
                                             <th>Branch</th>
-                                            <th>Warehouse</th>
+                                            <th className="cm-num">Price</th>
                                             <th className="cm-num">Qty</th>
+                                            <th className="cm-num">Discount</th>
                                             <th className="cm-num">Amount</th>
                                         </tr>
                                     </thead>
                                     <tbody>
                                         {(detail.order.lines || []).map((line, index) => (
-                                            <tr key={`${line.inventoryId}-${index}`}>
-                                                <td>{line.inventoryId || "—"}<br />{line.description}</td>
-                                                <td>{branchName(line.branchId)}</td>
-                                                <td>{line.warehouseId || "—"}</td>
+                                            <tr key={`${line.description}-${index}`}>
+                                                <td>{line.description || line.inventoryId || "—"}</td>
+                                                <td>{line.itemClass || line.inventoryId || "—"}</td>
+                                                <td>{line.branchName || showBranch(line.branchId)}</td>
+                                                <td className="cm-num">{fmtMoney(line.unitPrice)}</td>
                                                 <td className="cm-num">{fmtQty(line.qty)}</td>
+                                                <td className="cm-num">{Number(line.discountPercent) ? `${Number(line.discountPercent)}%` : "—"}</td>
                                                 <td className="cm-num">{fmtMoney(line.amount)}</td>
                                             </tr>
                                         ))}

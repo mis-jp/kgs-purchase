@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { MySqlService } from "@/services/mysql";
-import { QUIET_AFTER_DAYS, buildCustomerMonitoring, customerMonitoringYears, isOwnBranchCustomer, yearEndDate } from "@/lib/customer-monitoring";
+import { QUIET_AFTER_DAYS, buildCustomerMonitoring, customerMonitoringYears, isOwnBranchCustomer, orderTypeKind, yearEndDate } from "@/lib/customer-monitoring";
 import { getRequestBranchAccess, hasNoBranchAccess, normalizeBranchId } from "@/lib/branch-access";
 import { WEB_SUBMODULES, parseBranchIds, parseMonthFilter } from "@/lib/mobile-monitoring";
 import { rememberCustomerMonitoringYear } from "@/lib/customer-monitoring-cache";
@@ -51,6 +51,8 @@ function decorateCustomers(rows, asOf) {
             orders: Number(row.orders) || 0,
             orderTotal: Number(row.orderTotal) || 0,
             orderedQty: Number(row.orderedQty) || 0,
+            orderTypes: String(row.orderTypes || "").split(",").map((item) => orderTypeKind(item)).filter(Boolean),
+            salespeople: String(row.salespeople || "").trim(),
             quiet: days != null && days >= QUIET_AFTER_DAYS,
         };
     });
@@ -59,11 +61,20 @@ function decorateCustomers(rows, asOf) {
 function decorateBranches(rows) {
     return (rows || []).map((row) => ({
         branchId: String(row.branchId || "UNASSIGNED").trim().toUpperCase() || "UNASSIGNED",
+        branchName: String(row.branchName || "").trim(),
         orders: Number(row.orders) || 0,
         customers: Number(row.customers) || 0,
         orderTotal: Number(row.orderTotal) || 0,
         orderedQty: Number(row.orderedQty) || 0,
     })).sort((a, b) => b.orderTotal - a.orderTotal || a.branchId.localeCompare(b.branchId));
+}
+
+function parseItemClasses(value) {
+    return [...new Set(String(value || "").split(",").map((item) => item.trim()).filter(Boolean))];
+}
+
+function parseOrderTypes(value) {
+    return [...new Set(String(value || "").split(",").map((item) => orderTypeKind(item)).filter(Boolean))];
 }
 
 function fillMonths(year, rows) {
@@ -134,7 +145,7 @@ async function prepareYear(year, access, now) {
             names,
             coverage,
             syncedAt,
-            window: { year, endDate: asOf, orderType: "SO" },
+            window: { year, endDate: asOf, recordSource: "SO", source: "sales-order" },
             customers: report.customers,
             metrics: report.metrics,
             months: report.months,
@@ -170,8 +181,10 @@ export async function GET(request) {
             return NextResponse.json({ message: "Choose a month from 1 to 12." }, { status: 400, ...NO_STORE });
         }
         const branch = parseBranchIds(searchParams.get("branch"));
+        const itemClasses = parseItemClasses(searchParams.get("itemClass"));
+        const orderTypes = parseOrderTypes(searchParams.get("orderType"));
         const q = String(searchParams.get("q") || "").trim().toLowerCase();
-        const filters = { year, branch, months: monthKeys, q, view };
+        const filters = { year, branch, months: monthKeys, itemClass: itemClasses, orderType: orderTypes, q, view };
 
         const access = await getRequestBranchAccess(request);
         if (hasNoBranchAccess(access)) {
@@ -188,13 +201,14 @@ export async function GET(request) {
                 submodules: WEB_SUBMODULES,
                 restricted: true,
                 message: "This account has no branch access. Ask an admin to assign branches.",
-                window: { year, endDate: yearEndDate(year, now), orderType: "SO" },
+                window: { year, endDate: yearEndDate(year, now), recordSource: "CM", source: "customer-product-report" },
             }, NO_STORE);
         }
 
         const allowedBranchIds = access?.allBranches ? null : (access?.branchIds || []);
         const asOf = yearEndDate(year, now);
-        const window = { year, endDate: asOf, orderType: "SO" };
+        const recordSource = (await MySqlService.customerProductYearReady(year)) ? "CM" : "SO";
+        const window = { year, endDate: asOf, recordSource, source: recordSource === "SO" ? "sales-order" : "customer-product-report" };
 
         if (view === "full") {
             const prepared = await prepareYear(year, access, now);
@@ -214,7 +228,7 @@ export async function GET(request) {
             const id = String(searchParams.get("id") || "").trim();
             if (!id) return NextResponse.json({ message: "Customer id is required." }, { status: 400, ...NO_STORE });
             const detail = await MySqlService.getCustomerMonitoringCustomerDetail({
-                year, customerId: id, branchIds: branch, months: monthKeys, allowedBranchIds,
+                year, customerId: id, branchIds: branch, months: monthKeys, allowedBranchIds, itemClasses, orderTypes,
             });
             if (!detail) {
                 return NextResponse.json({ message: "Customer was not found in this saved year." }, { status: 404, ...NO_STORE });
@@ -243,11 +257,13 @@ export async function GET(request) {
                 months,
                 branches: (detail.branches || []).map((row) => ({
                     branchId: String(row.branchId || "UNASSIGNED").trim().toUpperCase() || "UNASSIGNED",
+                    branchName: String(row.branchName || "").trim(),
                     orders: Number(row.orders) || 0,
                     orderTotal: Number(row.orderTotal) || 0,
                 })),
                 lines: (detail.lines || []).map((row) => ({
                     inventoryId: String(row.inventoryId || "").trim(),
+                    itemClass: String(row.itemClass || "").trim(),
                     description: String(row.description || "").trim(),
                     isMachine: Number(row.isMachine) === 1,
                     qty: Number(row.qty) || 0,
@@ -255,6 +271,7 @@ export async function GET(request) {
                     lastDate: String(row.lastDate || "").slice(0, 10),
                 })),
                 lineMonths: detail.lineMonths || [],
+                recordSource: detail.source === "SO" ? "SO" : "CM",
                 orders: detail.orders.map((order) => ({
                     orderType: order.orderType,
                     orderNbr: order.orderNbr,
@@ -277,6 +294,8 @@ export async function GET(request) {
                 branchIds: branch,
                 months: monthKeys,
                 allowedBranchIds,
+                itemClasses,
+                orderTypes,
                 q,
                 page: searchParams.get("page"),
                 pageSize: searchParams.get("pageSize"),
@@ -304,8 +323,8 @@ export async function GET(request) {
 
         const accessKey = access?.allBranches ? "*" : (access?.branchIds || []).map(normalizeBranchId).sort().join(",");
         const board = await rememberCustomerMonitoringYear(
-            `${year}:board:buyers:${accessKey}:${branch.join(",")}:${monthKeys.join(",")}`,
-            () => MySqlService.getCustomerMonitoringBoard({ year, branchIds: branch, months: monthKeys, allowedBranchIds })
+            `${year}:board:buyers:${accessKey}:${branch.join(",")}:${monthKeys.join(",")}:${itemClasses.join("|")}:${orderTypes.join("|")}`,
+            () => MySqlService.getCustomerMonitoringBoard({ year, branchIds: branch, months: monthKeys, allowedBranchIds, itemClasses, orderTypes })
         );
         const decorated = decorateCustomers(board.customers, asOf);
         const customers = decorated.filter((row) => !isOwnBranchCustomer(row));
@@ -341,6 +360,17 @@ export async function GET(request) {
             branchTotals: decorateBranches(board.branchTotals),
             months: fillMonths(year, board.months),
             yearMonths: fillMonths(year, board.yearMonths),
+            itemClasses: (board.itemClasses || []).map((row) => ({
+                itemClass: String(row.itemClass || "").trim(),
+                lines: Number(row.lines) || 0,
+                orderTotal: Number(row.orderTotal) || 0,
+            })).filter((row) => row.itemClass),
+            orderTypes: (board.orderTypes || []).map((row) => ({
+                orderType: orderTypeKind(row.orderType),
+                orders: Number(row.orders) || 0,
+                orderTotal: Number(row.orderTotal) || 0,
+            })).filter((row) => row.orderType),
+            recordSource: board.source === "SO" ? "SO" : "CM",
             coverage,
             syncedAt,
             filters,
@@ -349,6 +379,6 @@ export async function GET(request) {
         }, NO_STORE);
     } catch (err) {
         console.error("[Customer Monitoring API]", err);
-        return NextResponse.json({ message: err.message || "Could not load saved sales orders." }, { status: 502, ...NO_STORE });
+        return NextResponse.json({ message: err.message || "Could not load the Customer Product Report." }, { status: 502, ...NO_STORE });
     }
 }

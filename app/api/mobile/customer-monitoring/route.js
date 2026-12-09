@@ -18,6 +18,7 @@ export async function GET(request) {
         const page = pageSlice(customers, searchParams.get("page"), searchParams.get("pageSize"));
         return mobileOk({
             year: loaded.year,
+            recordSource: loaded.recordSource || "",
             syncedAt: loaded.syncedAt,
             restricted: loaded.restricted,
             filters: loaded.filters,
