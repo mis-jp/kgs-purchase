@@ -1,4 +1,5 @@
-import { MySqlService } from "@/services/mysql";
+import { branchFromSalesOrderNumber } from "@/lib/customer-monitoring";
+import { linesFromProductWorkbook, PRODUCT_REPORT_COMPANY, productReportRequestBody } from "@/lib/customer-product-report";
 import { SALES_LOOKBACK_DAYS } from "@/lib/sales-velocity";
 import {
     aggregateBranchSales,
@@ -63,6 +64,61 @@ const getAny = (obj, ...keys) => {
     }
     return "";
 };
+
+function detailRows(row) {
+    let details = row?.Details || [];
+    if (details && !Array.isArray(details) && details.value) details = details.value;
+    return Array.isArray(details) ? details : [];
+}
+
+/** Split a completed SO across the branches on its lines. */
+function mapCompletedSalesOrder(row) {
+    const orderNbr = String(getF(row, "OrderNbr") || "").trim();
+    if (!orderNbr) return null;
+    const orderTotal = Number(getF(row, "OrderTotal") || 0) || 0;
+    const orderedQty = Number(getF(row, "OrderedQty") || 0) || 0;
+    const byBranch = new Map();
+    for (const line of detailRows(row)) {
+        const branchId = String(getAny(line, "Branch", "BranchID", "WarehouseID") || "").trim().toUpperCase() || "UNASSIGNED";
+        const amount = Number(getAny(line, "Amount", "ExtendedPrice") || 0) || 0;
+        const qty = Number(getAny(line, "OrderQty", "Qty") || 0) || 0;
+        const prev = byBranch.get(branchId) || { branchId, amount: 0, qty: 0 };
+        prev.amount += amount;
+        prev.qty += qty;
+        byBranch.set(branchId, prev);
+    }
+    let allocations = [...byBranch.values()];
+    if (!allocations.length) {
+        allocations = [{
+            branchId: branchFromSalesOrderNumber(orderNbr),
+            amount: orderTotal,
+            qty: orderedQty,
+        }];
+    } else if (allocations.length === 1) {
+        allocations = [{ branchId: allocations[0].branchId, amount: orderTotal, qty: orderedQty }];
+    } else {
+        const amountSum = allocations.reduce((sum, part) => sum + part.amount, 0);
+        const qtySum = allocations.reduce((sum, part) => sum + part.qty, 0);
+        allocations = allocations.map((part) => {
+            const share = amountSum !== 0
+                ? part.amount / amountSum
+                : (qtySum !== 0 ? part.qty / qtySum : 1 / allocations.length);
+            return { branchId: part.branchId, amount: orderTotal * share, qty: part.qty };
+        });
+    }
+    return {
+        orderType: String(getF(row, "OrderType") || "").trim(),
+        orderNbr,
+        status: String(getF(row, "Status") || "").trim(),
+        customerId: String(getF(row, "CustomerID") || "").trim(),
+        customerOrder: String(getF(row, "CustomerOrder") || "").trim(),
+        date: String(getF(row, "Date") || "").slice(0, 10),
+        description: String(getF(row, "Description") || "").trim(),
+        orderedQty,
+        orderTotal,
+        allocations,
+    };
+}
 
 /** Catalog fields shared across all warehouse rows for one StockItem */
 function parsePlanningNumber(raw) {
@@ -976,6 +1032,328 @@ export const AcumaticaService = {
         const res = await this.fetchWithRetry(url, cookie);
         const data = await res.json();
         return data.value || [];
+    },
+
+    /**
+     * Every completed sales order for one calendar year, one month at a time.
+     * Branch comes from the sales-order line (Branch, then WarehouseID).
+     * A single-branch order keeps the header Order Total. A mixed order is
+     * split by line amount so branch cards add back to that total.
+     */
+    /**
+     * One month of the Customer Product Report generic inquiry.
+     * The workbook is the same export the branch files were saved from.
+     */
+    async fetchCustomerProductReport({ cookie, startDate, endDate, customer = null, branch = null, itemClass = null }) {
+        const site = String(process.env.ACUMATICA_BASE_URL || "").replace(/\/$/, "");
+        const company = String(process.env.ACUMATICA_COMPANY || process.env.ACU_COMPANY || PRODUCT_REPORT_COMPANY).trim() || PRODUCT_REPORT_COMPANY;
+        const url = `${site}/ERP/Export/GenInqExcelQuery.axd?companyid=${encodeURIComponent(company)}`;
+        const res = await this.fetchWithRetry(url, cookie, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/x-www-form-urlencoded",
+                Accept: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/octet-stream, */*",
+            },
+            body: productReportRequestBody({ startDate, endDate, customer, branch, itemClass, company }),
+        });
+        const buffer = Buffer.from(await res.arrayBuffer());
+        if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
+            const preview = buffer.slice(0, 160).toString("utf8").replace(/\s+/g, " ").trim();
+            const err = new Error(preview ? `Customer Product Report did not return a workbook (${preview}).` : "Customer Product Report did not return a workbook.");
+            err.status = 502;
+            throw err;
+        }
+        return { lines: linesFromProductWorkbook(buffer), bytes: buffer.length };
+    },
+
+    async fetchCompletedSalesOrders({ cookie, year, orderType = "SO", now = new Date() }) {
+        const y = Number(year);
+        const safeType = String(orderType || "SO").trim().toUpperCase();
+        const lastMonth = now.getFullYear() === y ? now.getMonth() + 1 : 12;
+        const orders = [];
+        const seen = new Set();
+        const coverage = [];
+
+        for (let month = 1; month <= 12; month += 1) {
+            const key = `${y}-${String(month).padStart(2, "0")}`;
+            if (month > lastMonth) {
+                coverage.push({ month: key, orders: 0, complete: true, upcoming: true });
+                continue;
+            }
+            const lastDay = new Date(Date.UTC(y, month, 0)).getUTCDate();
+            const startDate = `${key}-01`;
+            const endDate = `${key}-${String(lastDay).padStart(2, "0")}`;
+            try {
+                let skip = 0;
+                let monthComplete = false;
+                let added = 0;
+                while (skip <= 8000) {
+                    const page = await this.fetchCompletedSalesOrderMonth({
+                        cookie,
+                        startDate,
+                        endDate,
+                        orderType: safeType,
+                        skip,
+                        top: 200,
+                    });
+                    for (const order of page.orders) {
+                        const id = `${order.orderType}|${order.orderNbr}`;
+                        if (seen.has(id)) continue;
+                        seen.add(id);
+                        orders.push(order);
+                        added += 1;
+                    }
+                    if (!page.hasMore) {
+                        monthComplete = true;
+                        break;
+                    }
+                    const step = page.orders.length || 200;
+                    skip += step;
+                }
+                coverage.push({
+                    month: key,
+                    orders: added,
+                    complete: monthComplete,
+                    upcoming: false,
+                });
+            } catch (err) {
+                console.warn(`[CustomerMonitoring] ${key} failed:`, err.message);
+                coverage.push({
+                    month: key,
+                    orders: 0,
+                    complete: false,
+                    upcoming: false,
+                    error: err.message || "Could not load this month",
+                });
+            }
+        }
+
+        return {
+            orders,
+            coverage,
+            complete: coverage.every((row) => row.complete),
+            year: y,
+            orderType: safeType,
+        };
+    },
+
+    async fetchCompletedSalesOrderMonth({ cookie, startDate, endDate, orderType, skip = 0, top = 200 }) {
+        const filter = [
+            "Status eq 'Completed'",
+            `OrderType eq '${String(orderType).replace(/'/g, "''")}'`,
+            `Date ge datetimeoffset'${startDate}T00:00:00+08:00'`,
+            `Date le datetimeoffset'${endDate}T23:59:59+08:00'`,
+        ].join(" and ");
+        const select = [
+            "OrderType", "OrderNbr", "Status", "CustomerID", "Date", "OrderTotal", "OrderedQty",
+            "Description", "CustomerOrder",
+        ].join(",");
+        const pageSize = Math.min(200, Math.max(1, Number(top) || 200));
+        const start = Math.max(0, Number(skip) || 0);
+        const url = `${ACU_BASE}/SalesOrder?$select=${select}&$top=${pageSize}&$skip=${start}&$filter=${encodeURIComponent(filter)}`;
+        const res = await this.fetchWithRetry(url, cookie);
+        const data = await res.json();
+        const batch = data.value || (Array.isArray(data) ? data : []);
+        const orders = [];
+        const seen = new Set();
+        for (const row of batch) {
+            const order = mapCompletedSalesOrder(row);
+            if (!order) continue;
+            const id = `${order.orderType}|${order.orderNbr}`;
+            if (seen.has(id)) continue;
+            seen.add(id);
+            orders.push(order);
+        }
+        return {
+            orders,
+            hasMore: batch.length === pageSize,
+            complete: batch.length < pageSize,
+        };
+    },
+
+    /** Line items on completed SO orders, used to see which machines a customer bought. */
+    async fetchCompletedSalesOrderLines({ cookie, startDate, endDate, orderType, skip = 0, top = 40 }) {
+        const filter = [
+            "Status eq 'Completed'",
+            `OrderType eq '${String(orderType).replace(/'/g, "''")}'`,
+            `Date ge datetimeoffset'${startDate}T00:00:00+08:00'`,
+            `Date le datetimeoffset'${endDate}T23:59:59+08:00'`,
+        ].join(" and ");
+        const select = [
+            "OrderType", "OrderNbr", "CustomerID", "Date",
+            "Details/InventoryID", "Details/LineDescription", "Details/OrderQty", "Details/Amount",
+        ].join(",");
+        const pageSize = Math.min(40, Math.max(1, Number(top) || 40));
+        const start = Math.max(0, Number(skip) || 0);
+        const url = `${ACU_BASE}/SalesOrder?$expand=Details&$select=${select}&$top=${pageSize}&$skip=${start}&$filter=${encodeURIComponent(filter)}`;
+        const res = await this.fetchWithRetry(url, cookie);
+        const data = await res.json();
+        const batch = data.value || (Array.isArray(data) ? data : []);
+        const lines = [];
+        batch.forEach((row, orderIndex) => {
+            const orderNbr = String(getF(row, "OrderNbr") || "").trim();
+            if (!orderNbr) return;
+            const customerId = String(getF(row, "CustomerID") || "").trim();
+            const date = String(getF(row, "Date") || "").slice(0, 10);
+            const branchId = branchFromSalesOrderNumber(orderNbr);
+            detailRows(row).forEach((line, lineIndex) => {
+                const inventoryId = String(getF(line, "InventoryID") || "").trim();
+                if (!inventoryId) return;
+                lines.push({
+                    key: `${orderNbr}-${orderIndex}-${lineIndex}`,
+                    orderNbr,
+                    customerId,
+                    date,
+                    branchId,
+                    inventoryId,
+                    description: String(getF(line, "LineDescription") || "").trim(),
+                    qty: Number(getF(line, "OrderQty") || 0) || 0,
+                    amount: Number(getAny(line, "Amount", "ExtendedPrice") || 0) || 0,
+                });
+            });
+        });
+        return {
+            lines,
+            hasMore: batch.length === pageSize,
+            nextSkip: start + batch.length,
+        };
+    },
+
+    /** One page of completed SO headers plus every line, for the saved monitoring table. */
+    async fetchCompletedSalesOrderSnapshot({ cookie, startDate, endDate, orderType, skip = 0, top = 40 }) {
+        const filter = [
+            "Status eq 'Completed'",
+            `OrderType eq '${String(orderType).replace(/'/g, "''")}'`,
+            `Date ge datetimeoffset'${startDate}T00:00:00+08:00'`,
+            `Date le datetimeoffset'${endDate}T23:59:59+08:00'`,
+        ].join(" and ");
+        const select = [
+            "OrderType", "OrderNbr", "Status", "CustomerID", "Date", "OrderTotal", "OrderedQty",
+            "Description", "CustomerOrder",
+            "Details/InventoryID", "Details/LineDescription", "Details/Branch", "Details/WarehouseID",
+            "Details/OrderQty", "Details/UnitPrice", "Details/Amount",
+        ].join(",");
+        const pageSize = Math.min(40, Math.max(1, Number(top) || 40));
+        const start = Math.max(0, Number(skip) || 0);
+        const url = `${ACU_BASE}/SalesOrder?$expand=Details&$select=${select}&$top=${pageSize}&$skip=${start}&$filter=${encodeURIComponent(filter)}`;
+        const res = await this.fetchWithRetry(url, cookie);
+        const data = await res.json();
+        const batch = data.value || (Array.isArray(data) ? data : []);
+        const orders = [];
+        const seen = new Set();
+        for (const row of batch) {
+            const orderNbr = String(getF(row, "OrderNbr") || "").trim();
+            if (!orderNbr || seen.has(orderNbr)) continue;
+            seen.add(orderNbr);
+            orders.push({
+                orderType: String(getF(row, "OrderType") || orderType || "SO").trim(),
+                orderNbr,
+                status: String(getF(row, "Status") || "").trim(),
+                customerId: String(getF(row, "CustomerID") || "").trim(),
+                date: String(getF(row, "Date") || "").slice(0, 10),
+                orderTotal: Number(getF(row, "OrderTotal") || 0) || 0,
+                orderedQty: Number(getF(row, "OrderedQty") || 0) || 0,
+                description: String(getF(row, "Description") || "").trim(),
+                customerOrder: String(getF(row, "CustomerOrder") || "").trim(),
+                branchId: branchFromSalesOrderNumber(orderNbr),
+                lines: detailRows(row).map((line) => ({
+                    inventoryId: String(getF(line, "InventoryID") || "").trim(),
+                    description: String(getF(line, "LineDescription") || "").trim(),
+                    branchId: String(getAny(line, "Branch", "BranchID") || "").trim().toUpperCase(),
+                    warehouseId: String(getF(line, "WarehouseID") || "").trim().toUpperCase(),
+                    qty: Number(getF(line, "OrderQty") || 0) || 0,
+                    unitPrice: Number(getF(line, "UnitPrice") || 0) || 0,
+                    amount: Number(getAny(line, "Amount", "ExtendedPrice") || 0) || 0,
+                })).filter((line) => line.inventoryId),
+            });
+        }
+        return {
+            orders,
+            hasMore: batch.length === pageSize,
+            nextSkip: start + batch.length,
+        };
+    },
+
+    /** One customer at a time. A long "or" filter is rejected by this Acumatica site. */
+    async fetchCustomerRecord(cookie, customerId) {
+        const safe = String(customerId || "").trim().replace(/'/g, "''");
+        if (!safe) return null;
+        const url = `${ACU_BASE}/Customer?$top=1&$select=CustomerID,CustomerName,Status&$filter=${encodeURIComponent(`CustomerID eq '${safe}'`)}`;
+        const res = await this.fetchWithRetry(url, cookie);
+        const data = await res.json();
+        const row = (data.value || (Array.isArray(data) ? data : []))[0];
+        if (!row) return null;
+        return {
+            customerId: String(getF(row, "CustomerID") || safe).trim(),
+            customerName: String(getF(row, "CustomerName") || "").trim(),
+            customerStatus: String(getF(row, "Status") || "").trim(),
+        };
+    },
+
+    /** Completed sales order with lines, including the branch on each line. */
+    async fetchSalesOrderDetail(cookie, orderNbr) {
+        const safe = String(orderNbr || "").trim().replace(/'/g, "''");
+        if (!safe) return null;
+        const filter = `OrderType eq 'SO' and OrderNbr eq '${safe}'`;
+        const select = [
+            "OrderType", "OrderNbr", "Status", "CustomerID", "Date", "OrderTotal", "OrderedQty",
+            "Description", "CustomerOrder",
+            "Details/InventoryID", "Details/LineDescription", "Details/Branch", "Details/WarehouseID",
+            "Details/OrderQty", "Details/UnitPrice", "Details/Amount",
+        ].join(",");
+        const url = `${ACU_BASE}/SalesOrder?$top=1&$expand=Details&$select=${select}&$filter=${encodeURIComponent(filter)}`;
+        const res = await this.fetchWithRetry(url, cookie);
+        const data = await res.json();
+        const row = (data.value || (Array.isArray(data) ? data : []))[0];
+        if (!row) return null;
+        const lines = detailRows(row).map((line) => ({
+            inventoryId: String(getF(line, "InventoryID") || "").trim(),
+            description: String(getF(line, "LineDescription") || "").trim(),
+            branchId: String(getAny(line, "Branch", "BranchID") || "").trim().toUpperCase(),
+            warehouseId: String(getF(line, "WarehouseID") || "").trim().toUpperCase(),
+            qty: Number(getF(line, "OrderQty") || 0) || 0,
+            unitPrice: Number(getF(line, "UnitPrice") || 0) || 0,
+            amount: Number(getAny(line, "Amount", "ExtendedPrice") || 0) || 0,
+        }));
+        return {
+            orderType: String(getF(row, "OrderType") || "SO").trim(),
+            orderNbr: String(getF(row, "OrderNbr") || safe).trim(),
+            status: String(getF(row, "Status") || "").trim(),
+            customerId: String(getF(row, "CustomerID") || "").trim(),
+            date: String(getF(row, "Date") || "").slice(0, 10),
+            description: String(getF(row, "Description") || "").trim(),
+            customerOrder: String(getF(row, "CustomerOrder") || "").trim(),
+            orderTotal: Number(getF(row, "OrderTotal") || 0) || 0,
+            orderedQty: Number(getF(row, "OrderedQty") || 0) || 0,
+            lines,
+        };
+    },
+    async fetchCustomerNames(cookie, customerIds) {
+        const ids = [...new Set((customerIds || []).map((id) => String(id || "").trim()).filter(Boolean))].slice(0, 500);
+        const names = {};
+        const chunkSize = 12;
+        for (let i = 0; i < ids.length; i += chunkSize) {
+            const part = ids.slice(i, i + chunkSize);
+            const filter = part.map((id) => `CustomerID eq '${id.replace(/'/g, "''")}'`).join(" or ");
+            const url = `${ACU_BASE}/Customer?$select=CustomerID,CustomerName,Status&$top=${part.length}&$filter=${encodeURIComponent(filter)}`;
+            try {
+                const res = await this.fetchWithRetry(url, cookie);
+                const data = await res.json();
+                const rows = data.value || (Array.isArray(data) ? data : []);
+                for (const row of rows) {
+                    const id = String(getF(row, "CustomerID") || "").trim();
+                    if (!id) continue;
+                    names[id] = {
+                        customerName: String(getF(row, "CustomerName") || "").trim(),
+                        customerStatus: String(getF(row, "Status") || "").trim(),
+                    };
+                }
+            } catch (err) {
+                console.warn("[CustomerMonitoring] Customer name lookup stopped:", err.message);
+                break;
+            }
+        }
+        return names;
     },
 
     /**

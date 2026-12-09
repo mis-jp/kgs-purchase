@@ -1,0 +1,302 @@
+import { NextResponse } from "next/server";
+import { MySqlService } from "@/services/mysql";
+import { QUIET_AFTER_DAYS, customerMonitoringYears, isOwnBranchCustomer, yearEndDate, buildCustomerMonitoring } from "@/lib/customer-monitoring";
+import { buildMachineCoverage } from "@/lib/machines";
+import { getRequestBranchAccess, hasNoBranchAccess, normalizeBranchId } from "@/lib/branch-access";
+import { publicFilters, readMonitoringFilters } from "@/lib/mobile-monitoring";
+
+export function withMobile(res) {
+    res.headers.set("Access-Control-Allow-Origin", "*");
+    res.headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    res.headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.headers.set("Cache-Control", "no-store");
+    return res;
+}
+
+export function mobileOk(data, status = 200) {
+    return withMobile(NextResponse.json({ success: true, data }, { status }));
+}
+
+export function mobileFail(status, message) {
+    return withMobile(NextResponse.json({ success: false, message }, { status }));
+}
+
+export function mobileOptions() {
+    return withMobile(new NextResponse(null, { status: 204 }));
+}
+
+function restrictOrders(orders, access) {
+    if (access?.allBranches) return orders;
+    const allowed = new Set((access?.branchIds || []).map(normalizeBranchId));
+    return (orders || []).filter((order) => allowed.has(normalizeBranchId(order.branchId)));
+}
+
+function productCustomers(rows, asOf) {
+    const asOfMs = Date.parse(`${String(asOf).slice(0, 10)}T00:00:00Z`);
+    return (rows || []).map((row) => {
+        const last = String(row.lastOrderDate || "").slice(0, 10);
+        const lastMs = /^\d{4}-\d{2}-\d{2}$/.test(last) ? Date.parse(`${last}T00:00:00Z`) : NaN;
+        const days = Number.isFinite(lastMs) && Number.isFinite(asOfMs)
+            ? Math.max(0, Math.floor((asOfMs - lastMs) / 86400000))
+            : null;
+        return {
+            customerId: row.customerId || "—",
+            customerName: row.customerName || "",
+            branches: String(row.branches || "").split(",").map((id) => id.trim().toUpperCase()).filter(Boolean),
+            lastOrderDate: /^\d{4}-\d{2}-\d{2}$/.test(last) ? last : "",
+            firstOrderDate: String(row.firstOrderDate || "").slice(0, 10),
+            daysSinceLastOrder: days,
+            orders: Number(row.orders) || 0,
+            orderTotal: Number(row.orderTotal) || 0,
+            orderedQty: Number(row.orderedQty) || 0,
+            orderTypes: String(row.orderTypes || "").split(",").map((item) => item.trim().toUpperCase()).filter(Boolean),
+            quiet: days != null && days >= QUIET_AFTER_DAYS,
+        };
+    });
+}
+
+async function loadProductReportYear({ year, now, searchParams, filters, access }) {
+    const itemClasses = filters.itemClass || [];
+    const orderTypes = filters.orderType || [];
+    const allowedBranchIds = access?.allBranches ? null : (access?.branchIds || []);
+    const board = await MySqlService.getCustomerMonitoringBoard({
+        year,
+        branchIds: filters.branch,
+        months: filters.month ? [filters.month] : [],
+        allowedBranchIds,
+        itemClasses,
+        orderTypes,
+    });
+    const asOf = yearEndDate(year, now);
+    const decorated = productCustomers(board.customers, asOf);
+    const buyers = decorated.filter((row) => !isOwnBranchCustomer(row));
+    const names = {};
+    for (const row of decorated) {
+        names[row.customerId] = { customerId: row.customerId, customerName: row.customerName, customerStatus: "" };
+    }
+    const sum = (rows, field) => rows.reduce((total, row) => total + (Number(row[field]) || 0), 0);
+    const byMonth = new Map((board.months || []).map((row) => [String(row.month), row]));
+    const months = [];
+    for (let month = 1; month <= 12; month += 1) {
+        const key = `${year}-${String(month).padStart(2, "0")}`;
+        const row = byMonth.get(key);
+        months.push({
+            month: key,
+            orders: Number(row?.orders) || 0,
+            orderTotal: Number(row?.orderTotal) || 0,
+            orderedQty: Number(row?.orderedQty) || 0,
+        });
+    }
+    const branches = (board.branches || []).map((row) => ({
+        branchId: String(row.branchId || "UNASSIGNED").trim().toUpperCase() || "UNASSIGNED",
+        branchName: row.branchName || "",
+        orders: Number(row.orders) || 0,
+        customers: Number(row.customers) || 0,
+        orderTotal: Number(row.orderTotal) || 0,
+        orderedQty: Number(row.orderedQty) || 0,
+    }));
+    const machineLines = (await MySqlService.getCustomerMonitoringMachineLines(year))
+        .filter((line) => {
+            if (filters.month && String(line.date).slice(0, 7) !== filters.month) return false;
+            const branchId = String(line.branchId || "").trim().toUpperCase();
+            if (filters.branch.length && !filters.branch.includes(branchId)) return false;
+            if (itemClasses.length && !itemClasses.some((item) => item.toLowerCase() === String(line.reportClass || line.itemClass || "").toLowerCase())) return false;
+            if (orderTypes.length && line.orderType && !orderTypes.includes(String(line.orderType).toUpperCase())) return false;
+            return true;
+        })
+        .map((line) => ({
+            orderNbr: line.orderNbr,
+            customerId: line.customerId,
+            customerName: line.customerName || "",
+            date: line.date,
+            branchId: line.branchId,
+            inventoryId: line.inventoryId,
+            description: line.description || "",
+            qty: Number(line.qty) || 0,
+            amount: Number(line.amount) || 0,
+            unlisted: Number(line.unlisted) === 1,
+        }));
+    let catalog = [];
+    try {
+        catalog = await MySqlService.getMachineCatalog();
+    } catch (err) {
+        console.warn("[Mobile monitoring] machine catalog", err.message);
+    }
+    const machines = buildMachineCoverage(catalog, machineLines, { branchIds: filters.branch });
+    const coverage = (board.coverage || []).map((row) => ({
+        month: `${year}-${String(row.month).padStart(2, "0")}`,
+        orders: Number(row.orders) || 0,
+        syncedAt: row.syncedAt,
+    }));
+    const syncedAt = coverage.reduce((latest, row) => (row.syncedAt > latest ? row.syncedAt : latest), "");
+    return {
+        year,
+        searchParams,
+        restricted: false,
+        productReport: true,
+        recordSource: "CM",
+        syncedAt,
+        coverage,
+        names,
+        filters: publicFilters(filters),
+        modeInvalid: filters.modeInvalid,
+        options: {
+            years: customerMonitoringYears(now),
+            branches,
+            months,
+            families: machines.families,
+            itemClasses: (board.itemClasses || []).map((row) => ({
+                itemClass: String(row.itemClass || "").trim(),
+                lines: Number(row.lines) || 0,
+                orderTotal: Number(row.orderTotal) || 0,
+            })).filter((row) => row.itemClass),
+            orderTypes: (board.orderTypes || []).map((row) => ({
+                orderType: String(row.orderType || "").trim().toUpperCase(),
+                orders: Number(row.orders) || 0,
+                orderTotal: Number(row.orderTotal) || 0,
+            })).filter((row) => row.orderType),
+        },
+        report: {
+            metrics: {
+                orders: sum(decorated, "orders"),
+                customers: buyers.length,
+                orderTotal: sum(decorated, "orderTotal"),
+                orderedQty: sum(decorated, "orderedQty"),
+                quietCustomers: buyers.filter((row) => row.quiet).length,
+            },
+            customers: buyers,
+            quietCustomers: buyers.filter((row) => row.quiet),
+            branches,
+            months,
+            orders: [],
+        },
+        machines,
+    };
+}
+
+export async function loadMobileYear(request) {
+    const now = new Date();
+    const { searchParams } = new URL(request.url);
+    const year = Number(searchParams.get("year") || now.getFullYear());
+    if (!customerMonitoringYears(now).includes(year)) {
+        const err = new Error("Choose a year from the list.");
+        err.status = 400;
+        throw err;
+    }
+    const filters = readMonitoringFilters(searchParams, year);
+    if (filters.month == null) {
+        const err = new Error("Choose a month from 1 to 12.");
+        err.status = 400;
+        throw err;
+    }
+    const access = await getRequestBranchAccess(request);
+    if (hasNoBranchAccess(access)) {
+        return {
+            year,
+            searchParams,
+            restricted: true,
+            syncedAt: "",
+            coverage: [],
+            names: {},
+            filters: publicFilters(filters),
+            modeInvalid: filters.modeInvalid,
+            options: { years: customerMonitoringYears(now), branches: [], months: [], families: [], itemClasses: [], orderTypes: [] },
+            recordSource: "",
+            report: buildCustomerMonitoring([], {}, yearEndDate(year, now), { year, branchIds: filters.branch }),
+            machines: buildMachineCoverage([], [], { branchIds: filters.branch }),
+        };
+    }
+    if (await MySqlService.customerProductYearReady(year)) {
+        return loadProductReportYear({ request, year, now, searchParams, filters, access });
+    }
+    const saved = await MySqlService.getCustomerMonitoringYear(year);
+    const orders = restrictOrders(saved.orders, access).map((order) => ({
+        orderType: order.orderType,
+        orderNbr: order.orderNbr,
+        status: order.status,
+        customerId: order.customerId,
+        date: order.date,
+        orderTotal: Number(order.orderTotal) || 0,
+        orderedQty: Number(order.orderedQty) || 0,
+        description: order.description || "",
+        customerOrder: order.customerOrder || "",
+        allocations: [{
+            branchId: order.branchId || "UNASSIGNED",
+            amount: Number(order.orderTotal) || 0,
+            qty: Number(order.orderedQty) || 0,
+        }],
+    }));
+    const names = {};
+    for (const row of saved.customers || []) {
+        if (!row.customerId) continue;
+        names[row.customerId] = {
+            customerId: row.customerId,
+            customerName: row.customerName || "",
+            customerStatus: row.customerStatus || "",
+        };
+    }
+    const visible = new Set(orders.map((order) => order.orderNbr));
+    const machineLines = (saved.lines || []).filter((line) => visible.has(line.orderNbr)).map((line) => ({
+        orderNbr: line.orderNbr,
+        customerId: line.customerId,
+        customerName: names[line.customerId]?.customerName || line.customerName || "",
+        date: line.date,
+        branchId: line.branchId,
+        inventoryId: line.inventoryId,
+        description: line.description || "",
+        qty: Number(line.qty) || 0,
+        amount: Number(line.amount) || 0,
+        unlisted: Number(line.unlisted) === 1,
+    }));
+    const asOf = yearEndDate(year, now);
+    const monthOrders = filters.month ? orders.filter((order) => String(order.date).slice(0, 7) === filters.month) : orders;
+    const selectedTypes = new Set(filters.orderType || []);
+    const datedOrders = selectedTypes.size
+        ? monthOrders.filter((order) => selectedTypes.has(String(order.orderType || "").toUpperCase()))
+        : monthOrders;
+    const visibleNumbers = new Set(datedOrders.map((order) => order.orderNbr));
+    const datedLines = machineLines.filter((line) => {
+        if (filters.month && String(line.date).slice(0, 7) !== filters.month) return false;
+        return !selectedTypes.size || visibleNumbers.has(line.orderNbr);
+    });
+    const optionsReport = buildCustomerMonitoring(orders, names, asOf, { year });
+    const report = buildCustomerMonitoring(datedOrders, names, asOf, { year, branchIds: filters.branch });
+    let catalog = [];
+    try {
+        catalog = await MySqlService.getMachineCatalog();
+    } catch (err) {
+        console.warn("[Mobile monitoring] machine catalog", err.message);
+    }
+    const machines = buildMachineCoverage(catalog, datedLines, { branchIds: filters.branch });
+    const coverage = (saved.months || []).map((row) => ({
+        month: `${year}-${String(row.month).padStart(2, "0")}`,
+        orders: Number(row.orders) || 0,
+        syncedAt: row.syncedAt,
+    }));
+    const syncedAt = coverage.reduce((latest, row) => (row.syncedAt > latest ? row.syncedAt : latest), "");
+    return {
+        year,
+        searchParams,
+        restricted: false,
+        syncedAt,
+        coverage,
+        names,
+        filters: publicFilters(filters),
+        modeInvalid: filters.modeInvalid,
+        options: {
+            years: customerMonitoringYears(now),
+            branches: optionsReport.branches,
+            months: optionsReport.months,
+            families: machines.families,
+            itemClasses: [],
+            orderTypes: [...new Set(monthOrders.map((order) => String(order.orderType || "").toUpperCase()).filter(Boolean))]
+                .map((orderType) => ({
+                    orderType,
+                    orders: monthOrders.filter((order) => String(order.orderType).toUpperCase() === orderType).length,
+                })),
+        },
+        report,
+        machines,
+        recordSource: "SO",
+    };
+}

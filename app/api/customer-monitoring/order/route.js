@@ -1,0 +1,35 @@
+import { NextResponse } from "next/server";
+import { MySqlService } from "@/services/mysql";
+
+export const dynamic = "force-dynamic";
+
+const NO_STORE = { headers: { "Cache-Control": "no-store" } };
+
+export async function GET(request) {
+    try {
+        const orderNbr = String(new URL(request.url).searchParams.get("nbr") || "").trim();
+        if (!/^[A-Za-z0-9-]{1,40}$/.test(orderNbr)) {
+            return NextResponse.json({ message: "Order number is not valid." }, { status: 400, ...NO_STORE });
+        }
+        const order = await MySqlService.getCustomerMonitoringOrder(orderNbr);
+        if (!order) {
+            return NextResponse.json({ message: "This order is not saved yet. Press Sync to store it." }, { status: 404, ...NO_STORE });
+        }
+        return NextResponse.json({
+            order: {
+                ...order,
+                orderTotal: Number(order.orderTotal) || 0,
+                orderedQty: Number(order.orderedQty) || 0,
+                lines: (order.lines || []).map((line) => ({
+                    ...line,
+                    qty: Number(line.qty) || 0,
+                    unitPrice: Number(line.unitPrice) || 0,
+                    amount: Number(line.amount) || 0,
+                })),
+            },
+        }, NO_STORE);
+    } catch (err) {
+        console.error("[Customer order detail]", err);
+        return NextResponse.json({ message: err.message || "Could not load the sales order." }, { status: 502, ...NO_STORE });
+    }
+}

@@ -41,6 +41,9 @@ yarn-error.log*
 # persisted local runtime state (Acumatica system session, etc.)
 .data/
 
+# Customer Product Report workbooks are large; the saved rows live in MySQL.
+data/customer-product-reports/*.xlsx
+
 # vercel
 .vercel
 

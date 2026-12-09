@@ -42,6 +42,17 @@ import {
     sqlPoLineOrderQty,
 } from "@/lib/open-po-match.js";
 import { findVendorRenames } from "@/lib/vendor-sync.js";
+import { isCatalogMachine, MACHINE_CLASS_FAMILY } from "@/lib/machines.js";
+import { SUPPLY_ITEM_CLASSES } from "@/lib/supply-gap.js";
+import {
+    classifyProductLine,
+    isSupplyClass,
+    itemClassCode,
+    machineClassMatchValues,
+    orderTypeKind,
+    PRODUCT_LINE_COLUMNS,
+    supplyClassMatchValues,
+} from "@/lib/customer-product-report.js";
 
 const pool = mysql.createPool({
     host: process.env.MYSQL_HOST,
@@ -2922,6 +2933,1133 @@ export const MySqlService = {
             console.error("[MySQL getStockItems Error]", err);
             throw err;
         }
+    },
+
+    /** Equipment catalog: printers, cutters, lasers, and the other machine classes. */
+    async getMachineCatalog() {
+        const classes = Object.keys(MACHINE_CLASS_FAMILY);
+        const [rows] = await pool.query(
+            `SELECT TRIM(inventory_id) AS inventoryId,
+                    MAX(TRIM(inventory_name)) AS name,
+                    MAX(TRIM(item_class)) AS itemClass
+             FROM \`${INVENTORY_SYNC_TABLE}\`
+             WHERE TRIM(item_class) IN (${classes.map(() => "?").join(",")})
+             GROUP BY TRIM(inventory_id)`,
+            classes
+        );
+        return rows
+            .filter((row) => isCatalogMachine({ itemClass: row.itemClass, name: row.name }))
+            .map((row) => ({
+                inventoryId: String(row.inventoryId || "").trim(),
+                name: String(row.name || "").trim(),
+                itemClass: String(row.itemClass || "").trim(),
+            }))
+            .sort((a, b) => a.itemClass.localeCompare(b.itemClass) || a.name.localeCompare(b.name));
+    },
+
+    async ensureCustomerMonitoringTables() {
+        if (MySqlService._customerMonitoringReady) return true;
+        await purchasePool.query(`
+            CREATE TABLE IF NOT EXISTS cm_orders (
+                order_type VARCHAR(8) NOT NULL,
+                order_nbr VARCHAR(30) NOT NULL,
+                status VARCHAR(40) NULL,
+                customer_id VARCHAR(40) NULL,
+                order_date DATE NULL,
+                order_total DECIMAL(18,4) NOT NULL DEFAULT 0,
+                ordered_qty DECIMAL(18,4) NOT NULL DEFAULT 0,
+                description VARCHAR(255) NULL,
+                customer_order VARCHAR(80) NULL,
+                branch_id VARCHAR(20) NULL,
+                synced_at DATETIME NOT NULL,
+                PRIMARY KEY (order_type, order_nbr),
+                KEY idx_cm_orders_date (order_date),
+                KEY idx_cm_orders_customer (customer_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        `);
+        await purchasePool.query(`
+            CREATE TABLE IF NOT EXISTS cm_order_lines (
+                order_type VARCHAR(8) NOT NULL,
+                order_nbr VARCHAR(30) NOT NULL,
+                line_nbr INT NOT NULL,
+                inventory_id VARCHAR(100) NOT NULL,
+                description VARCHAR(255) NULL,
+                branch_id VARCHAR(30) NULL,
+                warehouse_id VARCHAR(30) NULL,
+                qty DECIMAL(18,4) NOT NULL DEFAULT 0,
+                unit_price DECIMAL(18,4) NOT NULL DEFAULT 0,
+                amount DECIMAL(18,4) NOT NULL DEFAULT 0,
+                is_machine TINYINT(1) NOT NULL DEFAULT 0,
+                unlisted TINYINT(1) NOT NULL DEFAULT 0,
+                PRIMARY KEY (order_type, order_nbr, line_nbr),
+                KEY idx_cm_lines_machine (is_machine, order_nbr)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        `);
+        await purchasePool.query(`
+            CREATE TABLE IF NOT EXISTS cm_customers (
+                customer_id VARCHAR(40) NOT NULL,
+                customer_name VARCHAR(255) NULL,
+                customer_status VARCHAR(40) NULL,
+                customer_class VARCHAR(80) NULL,
+                email VARCHAR(255) NULL,
+                phone VARCHAR(40) NULL,
+                synced_at DATETIME NOT NULL,
+                PRIMARY KEY (customer_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        `);
+        for (const sql of [
+            "ALTER TABLE cm_customers ADD COLUMN customer_class VARCHAR(80) NULL",
+            "ALTER TABLE cm_customers ADD COLUMN email VARCHAR(255) NULL",
+            "ALTER TABLE cm_customers ADD COLUMN phone VARCHAR(40) NULL",
+        ]) {
+            try {
+                await purchasePool.query(sql);
+            } catch (err) {
+                if (!/Duplicate column/i.test(String(err.message || ""))) throw err;
+            }
+        }
+        await purchasePool.query(`
+            CREATE TABLE IF NOT EXISTS cm_sync_months (
+                sync_year SMALLINT NOT NULL,
+                sync_month TINYINT NOT NULL,
+                order_count INT NOT NULL DEFAULT 0,
+                line_count INT NOT NULL DEFAULT 0,
+                synced_at DATETIME NOT NULL,
+                error_message VARCHAR(255) NULL,
+                PRIMARY KEY (sync_year, sync_month)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        `);
+        await purchasePool.query(`
+            CREATE TABLE IF NOT EXISTS cm_product_lines (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                branch_name VARCHAR(80) NOT NULL,
+                branch_id VARCHAR(20) NOT NULL,
+                txn_date DATE NOT NULL,
+                invoice_ref VARCHAR(40) NOT NULL,
+                order_type VARCHAR(8) NOT NULL,
+                customer_name VARCHAR(255) NOT NULL,
+                customer_key VARCHAR(191) NOT NULL,
+                product VARCHAR(255) NOT NULL,
+                unit_price DECIMAL(18,4) NOT NULL DEFAULT 0,
+                qty DECIMAL(18,4) NOT NULL DEFAULT 0,
+                discount_percent DECIMAL(9,4) NOT NULL DEFAULT 0,
+                item_class VARCHAR(80) NOT NULL DEFAULT '',
+                line_total DECIMAL(18,4) NOT NULL DEFAULT 0,
+                salesperson VARCHAR(120) NULL,
+                created_by VARCHAR(120) NULL,
+                source VARCHAR(12) NOT NULL DEFAULT 'excel',
+                imported_at DATETIME NOT NULL,
+                PRIMARY KEY (id),
+                KEY idx_cm_product_date (txn_date),
+                KEY idx_cm_product_branch (branch_id, txn_date),
+                KEY idx_cm_product_customer (customer_key, txn_date),
+                KEY idx_cm_product_invoice (invoice_ref),
+                KEY idx_cm_product_class (item_class, txn_date)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        `);
+        await purchasePool.query(`
+            CREATE TABLE IF NOT EXISTS cm_product_months (
+                sync_year SMALLINT NOT NULL,
+                sync_month TINYINT NOT NULL,
+                line_count INT NOT NULL DEFAULT 0,
+                invoice_count INT NOT NULL DEFAULT 0,
+                line_total DECIMAL(18,2) NOT NULL DEFAULT 0,
+                fingerprint VARCHAR(80) NOT NULL DEFAULT '',
+                source VARCHAR(12) NOT NULL DEFAULT 'excel',
+                checked_at DATETIME NOT NULL,
+                PRIMARY KEY (sync_year, sync_month)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        `);
+        MySqlService._customerMonitoringReady = true;
+        return true;
+    },
+
+    async replaceCustomerMonitoringMonth({ year, month, orders }) {
+        await this.ensureCustomerMonitoringTables();
+        const monthKey = `${year}-${String(month).padStart(2, "0")}`;
+        const start = `${monthKey}-01`;
+        const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+        const end = `${monthKey}-${String(lastDay).padStart(2, "0")}`;
+        const now = new Date();
+        const connection = await purchasePool.getConnection();
+        try {
+            const hasLines = (orders || []).some((order) => (order.lines || []).length > 0);
+            await connection.beginTransaction();
+            if (hasLines) {
+                await connection.query(
+                    `DELETE l FROM cm_order_lines l
+                     INNER JOIN cm_orders o ON o.order_type = l.order_type AND o.order_nbr = l.order_nbr
+                     WHERE o.order_date BETWEEN ? AND ?`,
+                    [start, end]
+                );
+            }
+            await connection.query(
+                `DELETE FROM cm_orders WHERE order_date BETWEEN ? AND ?`,
+                [start, end]
+            );
+            const orderRows = [];
+            const lineRows = [];
+            for (const order of orders || []) {
+                const orderType = String(order.orderType || "SO").slice(0, 8);
+                const orderNbr = String(order.orderNbr || "").slice(0, 30);
+                if (!orderNbr || !order.date) continue;
+                orderRows.push([
+                    orderType,
+                    orderNbr,
+                    String(order.status || "").slice(0, 40),
+                    String(order.customerId || "").slice(0, 40),
+                    String(order.date).slice(0, 10),
+                    Number(order.orderTotal) || 0,
+                    Number(order.orderedQty) || 0,
+                    String(order.description || "").slice(0, 255),
+                    String(order.customerOrder || "").slice(0, 80),
+                    String(order.branchId || "").slice(0, 20),
+                    now,
+                ]);
+                (order.lines || []).forEach((line, index) => {
+                    const inventoryId = String(line.inventoryId || "").trim();
+                    if (!inventoryId) return;
+                    lineRows.push([
+                        orderType,
+                        orderNbr,
+                        index + 1,
+                        inventoryId.slice(0, 100),
+                        String(line.description || "").slice(0, 255),
+                        String(line.branchId || "").slice(0, 30),
+                        String(line.warehouseId || "").slice(0, 30),
+                        Number(line.qty) || 0,
+                        Number(line.unitPrice) || 0,
+                        Number(line.amount) || 0,
+                        line.isMachine ? 1 : 0,
+                        line.unlisted ? 1 : 0,
+                    ]);
+                });
+            }
+            const insertChunk = async (sql, rows) => {
+                for (let i = 0; i < rows.length; i += 400) {
+                    await connection.query(sql, [rows.slice(i, i + 400)]);
+                }
+            };
+            if (orderRows.length) {
+                for (let i = 0; i < orderRows.length; i += 200) {
+                    const part = orderRows.slice(i, i + 200);
+                    const tuple = part.map(() => "(?, ?)").join(", ");
+                    const keys = part.flatMap((row) => [row[0], row[1]]);
+                    await connection.query(
+                        `DELETE FROM cm_order_lines WHERE (order_type, order_nbr) IN (${tuple})`,
+                        keys
+                    );
+                    await connection.query(
+                        `DELETE FROM cm_orders WHERE (order_type, order_nbr) IN (${tuple})`,
+                        keys
+                    );
+                }
+                await insertChunk(
+                    `INSERT INTO cm_orders
+                     (order_type, order_nbr, status, customer_id, order_date, order_total, ordered_qty, description, customer_order, branch_id, synced_at)
+                     VALUES ?`,
+                    orderRows
+                );
+            }
+            if (lineRows.length) {
+                await insertChunk(
+                    `INSERT INTO cm_order_lines
+                     (order_type, order_nbr, line_nbr, inventory_id, description, branch_id, warehouse_id, qty, unit_price, amount, is_machine, unlisted)
+                     VALUES ?`,
+                    lineRows
+                );
+            }
+            await connection.query(
+                `INSERT INTO cm_sync_months (sync_year, sync_month, order_count, line_count, synced_at, error_message)
+                 VALUES (?, ?, ?, ?, ?, NULL)
+                 ON DUPLICATE KEY UPDATE order_count = VALUES(order_count), line_count = VALUES(line_count), synced_at = VALUES(synced_at), error_message = NULL`,
+                [year, month, orderRows.length, lineRows.length, now]
+            );
+            await connection.commit();
+            return { orders: orderRows.length, lines: lineRows.length, syncedAt: now.toISOString() };
+        } catch (err) {
+            await connection.rollback();
+            throw err;
+        } finally {
+            connection.release();
+        }
+    },
+
+    async upsertMonitoringCustomers(rows) {
+        await this.ensureCustomerMonitoringTables();
+        const values = (rows || [])
+            .map((row) => [
+                String(row.customerId || "").slice(0, 40),
+                String(row.customerName || "").slice(0, 255),
+                String(row.customerStatus || "").slice(0, 40),
+                new Date(),
+            ])
+            .filter((row) => row[0]);
+        if (!values.length) return;
+        await purchasePool.query(
+            `INSERT INTO cm_customers (customer_id, customer_name, customer_status, synced_at)
+             VALUES ?
+             ON DUPLICATE KEY UPDATE
+               customer_name = IF(VALUES(customer_name) = '', customer_name, VALUES(customer_name)),
+               customer_status = IF(VALUES(customer_status) = '', customer_status, VALUES(customer_status)),
+               synced_at = VALUES(synced_at)`,
+            [values]
+        );
+    },
+
+    async listMonitoringCustomersMissingNames(customerIds) {
+        await this.ensureCustomerMonitoringTables();
+        const ids = [...new Set((customerIds || []).map((id) => String(id || "").trim()).filter(Boolean))];
+        if (!ids.length) return [];
+        const named = new Set();
+        for (let i = 0; i < ids.length; i += 400) {
+            const part = ids.slice(i, i + 400);
+            const [rows] = await purchasePool.query(
+                `SELECT customer_id AS customerId, customer_name AS customerName
+                 FROM cm_customers
+                 WHERE customer_id IN (${part.map(() => "?").join(",")})`,
+                part
+            );
+            for (const row of rows) {
+                if (String(row.customerName || "").trim()) named.add(row.customerId);
+            }
+        }
+        return ids.filter((id) => !named.has(id));
+    },
+
+    async getCustomerMonitoringMachineLines(year, month = null) {
+        await this.ensureCustomerMonitoringTables();
+        if (await this.customerProductYearReady(year)) return this.getCustomerProductMachineLines(year, month);
+        const start = month ? `${year}-${String(month).padStart(2, "0")}-01` : `${year}-01-01`;
+        const end = month
+            ? `${year}-${String(month).padStart(2, "0")}-${String(new Date(Date.UTC(year, month, 0)).getUTCDate()).padStart(2, "0")}`
+            : `${year}-12-31`;
+        const [lines] = await purchasePool.query(
+            `SELECT l.order_nbr AS orderNbr, l.inventory_id AS inventoryId, l.description,
+                    l.qty, l.amount, l.unlisted, o.customer_id AS customerId,
+                    c.customer_name AS customerName,
+                    DATE_FORMAT(o.order_date, '%Y-%m-%d') AS date, o.branch_id AS branchId
+             FROM cm_order_lines l
+             INNER JOIN cm_orders o ON o.order_type = l.order_type AND o.order_nbr = l.order_nbr
+             LEFT JOIN cm_customers c ON c.customer_id = o.customer_id
+             WHERE o.order_date BETWEEN ? AND ? AND l.is_machine = 1`,
+            [start, end]
+        );
+        return lines;
+    },
+
+    /** Ink, film, parts, and the other supplies that follow a machine, grouped per customer. */
+    async getCustomerSupplyPurchases(year) {
+        await this.ensureCustomerMonitoringTables();
+        if (await this.customerProductYearReady(year)) return this.getCustomerProductSupplies(year);
+        const classes = SUPPLY_ITEM_CLASSES;
+        if (!classes.length) return [];
+        const inventoryDb = String(process.env.MYSQL_INVENTORY_DATABASE || "db_kelin_inventory");
+        const database = /^[A-Za-z0-9_]+$/.test(inventoryDb) ? inventoryDb : "db_kelin_inventory";
+        const start = `${year}-01-01`;
+        const end = `${year}-12-31`;
+        const [lines] = await purchasePool.query(
+            `SELECT o.customer_id AS customerId,
+                    i.inventory_id AS inventoryId,
+                    COALESCE(NULLIF(MAX(i.inventory_name), ''), MAX(l.description)) AS name,
+                    MAX(i.item_class) AS itemClass,
+                    DATE_FORMAT(o.order_date, '%Y-%m') AS month,
+                    UPPER(TRIM(o.branch_id)) AS branchId,
+                    SUM(l.qty) AS qty,
+                    SUM(l.amount) AS amount,
+                    DATE_FORMAT(MAX(o.order_date), '%Y-%m-%d') AS lastDate
+             FROM cm_order_lines l
+             INNER JOIN cm_orders o ON o.order_type = l.order_type AND o.order_nbr = l.order_nbr
+             INNER JOIN (
+                SELECT TRIM(inventory_id) AS inventory_id,
+                       MAX(TRIM(item_class)) AS item_class,
+                       MAX(TRIM(inventory_name)) AS inventory_name
+                FROM \`${database}\`.product_inventory_items
+                WHERE TRIM(item_class) IN (${classes.map(() => "?").join(",")})
+                GROUP BY TRIM(inventory_id)
+             ) i ON i.inventory_id = TRIM(l.inventory_id)
+             WHERE o.order_date BETWEEN ? AND ?
+             GROUP BY o.customer_id, i.inventory_id,
+                      DATE_FORMAT(o.order_date, '%Y-%m'), UPPER(TRIM(o.branch_id))`,
+            [...classes, start, end]
+        );
+        return lines;
+    },
+
+    async getCustomerMonitoringYear(year, options = {}) {
+        await this.ensureCustomerMonitoringTables();
+        const start = `${year}-01-01`;
+        const end = `${year}-12-31`;
+        const [orders] = await purchasePool.query(
+            `SELECT order_type AS orderType, order_nbr AS orderNbr, status, customer_id AS customerId,
+                    DATE_FORMAT(order_date, '%Y-%m-%d') AS date, order_total AS orderTotal, ordered_qty AS orderedQty,
+                    description, customer_order AS customerOrder, branch_id AS branchId
+             FROM cm_orders
+             WHERE order_date BETWEEN ? AND ?`,
+            [start, end]
+        );
+        const lines = options.lines === false ? [] : await this.getCustomerMonitoringMachineLines(year);
+        const [customers] = await purchasePool.query(
+            `SELECT c.customer_id AS customerId, c.customer_name AS customerName, c.customer_status AS customerStatus,
+                    c.customer_class AS customerClass, c.email, c.phone
+             FROM cm_customers c
+             INNER JOIN cm_orders o ON o.customer_id = c.customer_id
+             WHERE o.order_date BETWEEN ? AND ?
+             GROUP BY c.customer_id, c.customer_name, c.customer_status, c.customer_class, c.email, c.phone`,
+            [start, end]
+        );
+        const [months] = await purchasePool.query(
+            `SELECT sync_month AS month, order_count AS orders, line_count AS lineCount,
+                    DATE_FORMAT(synced_at, '%Y-%m-%dT%H:%i:%s') AS syncedAt
+             FROM cm_sync_months
+             WHERE sync_year = ? AND error_message IS NULL
+             ORDER BY sync_month`,
+            [year]
+        );
+        return { orders, lines, customers, months };
+    },
+
+    customerMonitoringScope({ year, branchIds = [], months = [], allowedBranchIds = null, orderTypes = [] }) {
+        const where = ["o.order_date BETWEEN ? AND ?"];
+        const params = [`${year}-01-01`, `${year}-12-31`];
+        const selected = [...new Set(branchIds.map((id) => String(id || "").trim().toUpperCase()).filter(Boolean))];
+        const allowed = allowedBranchIds == null
+            ? null
+            : [...new Set(allowedBranchIds.map((id) => String(id || "").trim().toUpperCase()).filter(Boolean))];
+        let limit = null;
+        if (allowed && selected.length) limit = selected.filter((id) => allowed.includes(id));
+        else if (allowed) limit = allowed;
+        else if (selected.length) limit = selected;
+        if (limit && !limit.length) where.push("1 = 0");
+        else if (limit?.length) {
+            where.push(`UPPER(TRIM(COALESCE(NULLIF(o.branch_id, ''), 'UNASSIGNED'))) IN (${limit.map(() => "?").join(",")})`);
+            params.push(...limit);
+        }
+        const monthNums = [...new Set(months.map((value) => String(value || "").slice(-2)).filter((value) => /^\d{2}$/.test(value)))];
+        if (monthNums.length) {
+            where.push(`DATE_FORMAT(o.order_date, '%m') IN (${monthNums.map(() => "?").join(",")})`);
+            params.push(...monthNums);
+        }
+        const types = [...new Set(orderTypes.map((value) => orderTypeKind(value)).filter(Boolean))];
+        if (types.length) {
+            where.push(`UPPER(TRIM(o.order_type)) IN (${types.map(() => "?").join(",")})`);
+            params.push(...types);
+        }
+        return { where: where.join(" AND "), params };
+    },
+
+    productLineScope({ year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [] }) {
+        const where = ["p.txn_date BETWEEN ? AND ?"];
+        const params = [`${year}-01-01`, `${year}-12-31`];
+        const selected = [...new Set(branchIds.map((id) => String(id || "").trim().toUpperCase()).filter(Boolean))];
+        const allowed = allowedBranchIds == null
+            ? null
+            : [...new Set(allowedBranchIds.map((id) => String(id || "").trim().toUpperCase()).filter(Boolean))];
+        let limit = null;
+        if (allowed && selected.length) limit = selected.filter((id) => allowed.includes(id));
+        else if (allowed) limit = allowed;
+        else if (selected.length) limit = selected;
+        if (limit && !limit.length) where.push("1 = 0");
+        else if (limit?.length) {
+            where.push(`p.branch_id IN (${limit.map(() => "?").join(",")})`);
+            params.push(...limit);
+        }
+        const monthNums = [...new Set(months.map((value) => String(value || "").slice(-2)).filter((value) => /^\d{2}$/.test(value)))];
+        if (monthNums.length) {
+            where.push(`DATE_FORMAT(p.txn_date, '%m') IN (${monthNums.map(() => "?").join(",")})`);
+            params.push(...monthNums);
+        }
+        const classes = [...new Set(itemClasses.map((value) => String(value || "").trim().toUpperCase()).filter(Boolean))];
+        if (classes.length) {
+            where.push(`UPPER(TRIM(p.item_class)) IN (${classes.map(() => "?").join(",")})`);
+            params.push(...classes);
+        }
+        const types = [...new Set(orderTypes.map((value) => orderTypeKind(value)).filter(Boolean))];
+        if (types.length) {
+            where.push(`p.order_type IN (${types.map(() => "?").join(",")})`);
+            params.push(...types);
+        }
+        return { where: where.join(" AND "), params };
+    },
+
+    async customerProductYearReady(year) {
+        await this.ensureCustomerMonitoringTables();
+        const [rows] = await purchasePool.query(
+            `SELECT 1 AS ok FROM cm_product_lines WHERE txn_date BETWEEN ? AND ? LIMIT 1`,
+            [`${year}-01-01`, `${year}-12-31`]
+        );
+        return rows.length > 0;
+    },
+
+    async getCustomerProductMonthMark(year, month) {
+        await this.ensureCustomerMonitoringTables();
+        const [rows] = await purchasePool.query(
+            `SELECT line_count AS lineCount, invoice_count AS invoiceCount, line_total AS lineTotal,
+                    fingerprint, source, DATE_FORMAT(checked_at, '%Y-%m-%dT%H:%i:%s') AS checkedAt
+             FROM cm_product_months WHERE sync_year = ? AND sync_month = ?`,
+            [year, month]
+        );
+        return rows[0] || null;
+    },
+
+    async touchCustomerProductMonth(year, month) {
+        await this.ensureCustomerMonitoringTables();
+        await purchasePool.query(
+            `UPDATE cm_product_months SET checked_at = ? WHERE sync_year = ? AND sync_month = ?`,
+            [new Date(), year, month]
+        );
+    },
+
+    async replaceCustomerProductLines({ startDate, endDate, lines, source = "api" }) {
+        await this.ensureCustomerMonitoringTables();
+        const now = new Date();
+        const rows = [];
+        const byMonth = new Map();
+        for (const line of lines || []) {
+            const date = String(line.date || "").slice(0, 10);
+            const invoiceRef = String(line.invoiceRef || "").trim();
+            if (!date || !invoiceRef || date < startDate || date > endDate) continue;
+            const orderType = String(line.orderType || "SO").slice(0, 8);
+            const total = Number(line.lineTotal) || 0;
+            rows.push([
+                String(line.branchName || "").slice(0, 80),
+                String(line.branchId || "UNASSIGNED").slice(0, 20),
+                date,
+                invoiceRef.slice(0, 40),
+                orderType,
+                String(line.customerName || "").slice(0, 255),
+                String(line.customerKey || "—").slice(0, 191),
+                String(line.product || "").slice(0, 255),
+                Number(line.unitPrice) || 0,
+                Number(line.qty) || 0,
+                Number(line.discountPercent) || 0,
+                String(line.itemClass || "").slice(0, 80),
+                total,
+                String(line.salesperson || "").slice(0, 120),
+                String(line.createdBy || "").slice(0, 120),
+                String(source || "api").slice(0, 12),
+                now,
+            ]);
+            const key = date.slice(0, 7);
+            const bucket = byMonth.get(key) || { count: 0, total: 0, invoices: new Set() };
+            bucket.count += 1;
+            bucket.total += total;
+            bucket.invoices.add(`${orderType}|${invoiceRef}`);
+            byMonth.set(key, bucket);
+        }
+        const connection = await purchasePool.getConnection();
+        try {
+            await connection.beginTransaction();
+            await connection.query(
+                `DELETE FROM cm_product_lines WHERE txn_date BETWEEN ? AND ?`,
+                [startDate, endDate]
+            );
+            for (let i = 0; i < rows.length; i += 400) {
+                await connection.query(
+                    `INSERT INTO cm_product_lines ${PRODUCT_LINE_COLUMNS} VALUES ?`,
+                    [rows.slice(i, i + 400)]
+                );
+            }
+            await connection.query(
+                `DELETE FROM cm_product_months
+                 WHERE STR_TO_DATE(CONCAT(sync_year, '-', LPAD(sync_month, 2, '0'), '-01'), '%Y-%m-%d')
+                       BETWEEN ? AND ?`,
+                [`${startDate.slice(0, 7)}-01`, `${endDate.slice(0, 7)}-01`]
+            );
+            let cursor = startDate.slice(0, 7);
+            const lastKey = endDate.slice(0, 7);
+            while (cursor <= lastKey) {
+                if (!byMonth.has(cursor)) byMonth.set(cursor, { count: 0, total: 0, invoices: new Set() });
+                const [cursorYear, cursorMonth] = cursor.split("-").map(Number);
+                const nextMonth = cursorMonth === 12 ? 1 : cursorMonth + 1;
+                const nextYear = cursorMonth === 12 ? cursorYear + 1 : cursorYear;
+                cursor = `${nextYear}-${String(nextMonth).padStart(2, "0")}`;
+            }
+            const marks = [...byMonth.entries()].map(([key, bucket]) => [
+                Number(key.slice(0, 4)),
+                Number(key.slice(5, 7)),
+                bucket.count,
+                bucket.invoices.size,
+                Math.round(bucket.total * 100) / 100,
+                `${bucket.count}:${bucket.total.toFixed(2)}`,
+                String(source || "api").slice(0, 12),
+                now,
+            ]);
+            if (marks.length) {
+                await connection.query(
+                    `INSERT INTO cm_product_months
+                     (sync_year, sync_month, line_count, invoice_count, line_total, fingerprint, source, checked_at)
+                     VALUES ?`,
+                    [marks]
+                );
+            }
+            await connection.commit();
+            return { lines: rows.length, syncedAt: now.toISOString() };
+        } catch (err) {
+            await connection.rollback();
+            throw err;
+        } finally {
+            connection.release();
+        }
+    },
+
+    async getCustomerProductBoard({ year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [] }) {
+        await this.ensureCustomerMonitoringTables();
+        const filtered = this.productLineScope({ year, branchIds, months, allowedBranchIds, itemClasses, orderTypes });
+        const open = this.productLineScope({ year, allowedBranchIds });
+        const classScope = this.productLineScope({ year, branchIds, months, allowedBranchIds });
+        const typeScope = this.productLineScope({ year, branchIds, months, allowedBranchIds, itemClasses });
+        const customerSql = `SELECT p.customer_key AS customerId,
+                MAX(p.customer_name) AS customerName,
+                '' AS customerStatus,
+                COUNT(DISTINCT CONCAT(p.order_type, '|', p.invoice_ref)) AS orders,
+                SUM(p.line_total) AS orderTotal,
+                SUM(p.qty) AS orderedQty,
+                DATE_FORMAT(MAX(p.txn_date), '%Y-%m-%d') AS lastOrderDate,
+                DATE_FORMAT(MIN(p.txn_date), '%Y-%m-%d') AS firstOrderDate,
+                GROUP_CONCAT(DISTINCT p.branch_id ORDER BY p.branch_id SEPARATOR ',') AS branches,
+                GROUP_CONCAT(DISTINCT p.order_type ORDER BY p.order_type SEPARATOR ',') AS orderTypes
+             FROM cm_product_lines p
+             WHERE ${filtered.where}
+             GROUP BY p.customer_key
+             ORDER BY orderTotal DESC`;
+        const branchSql = (scope) => `SELECT p.branch_id AS branchId,
+                MAX(p.branch_name) AS branchName,
+                COUNT(DISTINCT CONCAT(p.order_type, '|', p.invoice_ref)) AS orders,
+                COUNT(DISTINCT p.customer_key) AS customers,
+                SUM(p.line_total) AS orderTotal,
+                SUM(p.qty) AS orderedQty
+             FROM cm_product_lines p
+             WHERE ${scope.where}
+             GROUP BY p.branch_id
+             ORDER BY orderTotal DESC`;
+        const monthSql = (scope) => `SELECT DATE_FORMAT(p.txn_date, '%Y-%m') AS month,
+                COUNT(DISTINCT CONCAT(p.order_type, '|', p.invoice_ref)) AS orders,
+                SUM(p.line_total) AS orderTotal,
+                SUM(p.qty) AS orderedQty
+             FROM cm_product_lines p
+             WHERE ${scope.where}
+             GROUP BY month`;
+        const [customers, branches, branchTotals, monthRows, yearMonths, coverage, itemClassRows, orderTypeRows] = await Promise.all([
+            purchasePool.query(customerSql, filtered.params).then((result) => result[0]),
+            purchasePool.query(branchSql(open), open.params).then((result) => result[0]),
+            purchasePool.query(branchSql(filtered), filtered.params).then((result) => result[0]),
+            purchasePool.query(monthSql(filtered), filtered.params).then((result) => result[0]),
+            purchasePool.query(monthSql(open), open.params).then((result) => result[0]),
+            purchasePool.query(
+                `SELECT sync_month AS month, invoice_count AS orders, line_count AS lineCount,
+                        DATE_FORMAT(checked_at, '%Y-%m-%dT%H:%i:%s') AS syncedAt
+                 FROM cm_product_months
+                 WHERE sync_year = ?
+                 ORDER BY sync_month`,
+                [year]
+            ).then((result) => result[0]),
+            purchasePool.query(
+                `SELECT MAX(p.item_class) AS itemClass, COUNT(*) AS lines, SUM(p.line_total) AS orderTotal
+                 FROM cm_product_lines p
+                 WHERE ${classScope.where} AND TRIM(p.item_class) <> ''
+                 GROUP BY UPPER(TRIM(p.item_class))
+                 ORDER BY orderTotal DESC`,
+                classScope.params
+            ).then((result) => result[0]),
+            purchasePool.query(
+                `SELECT p.order_type AS orderType,
+                        COUNT(DISTINCT CONCAT(p.order_type, '|', p.invoice_ref)) AS orders,
+                        SUM(p.line_total) AS orderTotal
+                 FROM cm_product_lines p
+                 WHERE ${typeScope.where}
+                 GROUP BY p.order_type
+                 ORDER BY orderTotal DESC`,
+                typeScope.params
+            ).then((result) => result[0]),
+        ]);
+        return { customers, branches, branchTotals, months: monthRows, yearMonths, coverage, itemClasses: itemClassRows, orderTypes: orderTypeRows, source: "CM" };
+    },
+
+    async getCustomerProductOrderPage({ year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [], q = "", page = 1, pageSize = 25 }) {
+        await this.ensureCustomerMonitoringTables();
+        const scope = this.productLineScope({ year, branchIds, months, allowedBranchIds, itemClasses, orderTypes });
+        const where = [scope.where];
+        const params = [...scope.params];
+        const needle = String(q || "").trim();
+        if (needle) {
+            where.push("(p.invoice_ref LIKE ? OR p.customer_name LIKE ? OR p.product LIKE ? OR p.item_class LIKE ? OR p.order_type LIKE ?)");
+            const like = `%${needle}%`;
+            params.push(like, like, like, like, like);
+        }
+        const sqlWhere = where.join(" AND ");
+        const [[count]] = await purchasePool.query(
+            `SELECT COUNT(*) AS total FROM (
+                SELECT 1 FROM cm_product_lines p WHERE ${sqlWhere}
+                GROUP BY p.order_type, p.invoice_ref
+             ) invoices`,
+            params
+        );
+        const size = Math.min(50, Math.max(1, Number(pageSize) || 25));
+        const current = Math.max(1, Number(page) || 1);
+        const [rows] = await purchasePool.query(
+            `SELECT p.order_type AS orderType, p.invoice_ref AS orderNbr, 'Invoiced' AS status,
+                    DATE_FORMAT(MIN(p.txn_date), '%Y-%m-%d') AS date,
+                    p.customer_key AS customerId,
+                    MAX(p.customer_name) AS customerName,
+                    MAX(p.branch_id) AS branchId,
+                    SUM(p.qty) AS qty, SUM(p.line_total) AS amount
+             FROM cm_product_lines p
+             WHERE ${sqlWhere}
+             GROUP BY p.order_type, p.invoice_ref, p.customer_key
+             ORDER BY MIN(p.txn_date) DESC, p.invoice_ref ASC
+             LIMIT ? OFFSET ?`,
+            [...params, size, (current - 1) * size]
+        );
+        return { total: Number(count?.total) || 0, page: current, pageSize: size, rows };
+    },
+
+    async getCustomerProductCustomerDetail({ year, customerId, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [] }) {
+        await this.ensureCustomerMonitoringTables();
+        const scope = this.productLineScope({ year, branchIds, months, allowedBranchIds, itemClasses, orderTypes });
+        const params = [...scope.params, customerId];
+        const [summary] = await purchasePool.query(
+            `SELECT p.customer_key AS customerId,
+                    MAX(p.customer_name) AS customerName,
+                    '' AS customerStatus,
+                    COUNT(DISTINCT CONCAT(p.order_type, '|', p.invoice_ref)) AS orders,
+                    SUM(p.line_total) AS orderTotal,
+                    SUM(p.qty) AS orderedQty,
+                    DATE_FORMAT(MAX(p.txn_date), '%Y-%m-%d') AS lastOrderDate,
+                    DATE_FORMAT(MIN(p.txn_date), '%Y-%m-%d') AS firstOrderDate,
+                    GROUP_CONCAT(DISTINCT p.branch_id ORDER BY p.branch_id SEPARATOR ',') AS branches,
+                    GROUP_CONCAT(DISTINCT p.order_type ORDER BY p.order_type SEPARATOR ',') AS orderTypes,
+                    GROUP_CONCAT(DISTINCT NULLIF(TRIM(p.salesperson), '') ORDER BY p.salesperson SEPARATOR ', ') AS salespeople
+             FROM cm_product_lines p
+             WHERE ${scope.where} AND p.customer_key = ?
+             GROUP BY p.customer_key`,
+            params
+        );
+        if (!summary[0]) return null;
+        const [orders] = await purchasePool.query(
+            `SELECT p.order_type AS orderType, p.invoice_ref AS orderNbr, 'Invoiced' AS status,
+                    DATE_FORMAT(MIN(p.txn_date), '%Y-%m-%d') AS date,
+                    p.customer_key AS customerId,
+                    MAX(p.branch_id) AS branchId,
+                    SUM(p.qty) AS qty, SUM(p.line_total) AS amount
+             FROM cm_product_lines p
+             WHERE ${scope.where} AND p.customer_key = ?
+             GROUP BY p.order_type, p.invoice_ref, p.customer_key
+             ORDER BY MIN(p.txn_date) DESC, p.invoice_ref ASC
+             LIMIT 40`,
+            params
+        );
+        const [[count]] = await purchasePool.query(
+            `SELECT COUNT(*) AS total FROM (
+                SELECT 1 FROM cm_product_lines p
+                WHERE ${scope.where} AND p.customer_key = ?
+                GROUP BY p.order_type, p.invoice_ref
+             ) invoices`,
+            params
+        );
+        const [monthRows, branchRows, lineRows, lineMonthRows] = await Promise.all([
+            purchasePool.query(
+                `SELECT month,
+                        COUNT(*) AS orders,
+                        SUM(invoiceTotal) AS orderTotal,
+                        SUM(qty) AS orderedQty,
+                        MAX(invoiceTotal) AS largestOrder
+                 FROM (
+                    SELECT DATE_FORMAT(p.txn_date, '%Y-%m') AS month,
+                           p.order_type, p.invoice_ref,
+                           SUM(p.line_total) AS invoiceTotal,
+                           SUM(p.qty) AS qty
+                    FROM cm_product_lines p
+                    WHERE ${scope.where} AND p.customer_key = ?
+                    GROUP BY DATE_FORMAT(p.txn_date, '%Y-%m'), p.order_type, p.invoice_ref
+                 ) invoices
+                 GROUP BY month
+                 ORDER BY month`,
+                params
+            ).then((result) => result[0]),
+            purchasePool.query(
+                `SELECT p.branch_id AS branchId,
+                        MAX(p.branch_name) AS branchName,
+                        COUNT(DISTINCT CONCAT(p.order_type, '|', p.invoice_ref)) AS orders,
+                        SUM(p.line_total) AS orderTotal
+                 FROM cm_product_lines p
+                 WHERE ${scope.where} AND p.customer_key = ?
+                 GROUP BY p.branch_id
+                 ORDER BY orderTotal DESC`,
+                params
+            ).then((result) => result[0]),
+            purchasePool.query(
+                `SELECT MAX(p.item_class) AS inventoryId,
+                        MAX(p.item_class) AS itemClass,
+                        p.product AS description,
+                        0 AS isMachine,
+                        SUM(p.qty) AS qty,
+                        SUM(p.line_total) AS amount,
+                        DATE_FORMAT(MAX(p.txn_date), '%Y-%m-%d') AS lastDate
+                 FROM cm_product_lines p
+                 WHERE ${scope.where} AND p.customer_key = ?
+                 GROUP BY p.product
+                 ORDER BY amount DESC
+                 LIMIT 8`,
+                params
+            ).then((result) => result[0]),
+            purchasePool.query(
+                `SELECT DATE_FORMAT(p.txn_date, '%Y-%m') AS month
+                 FROM cm_product_lines p
+                 WHERE ${scope.where} AND p.customer_key = ?
+                 GROUP BY month
+                 ORDER BY month`,
+                params
+            ).then((result) => result[0]),
+        ]);
+        return {
+            summary: summary[0],
+            orders,
+            orderCount: Number(count?.total) || orders.length,
+            record: {
+                customerId: summary[0].customerId,
+                customerName: summary[0].customerName,
+                customerStatus: "",
+                customerClass: "",
+                email: "",
+                phone: "",
+            },
+            months: monthRows,
+            branches: branchRows,
+            lines: lineRows,
+            lineMonths: lineMonthRows.map((row) => row.month).filter(Boolean),
+            source: "CM",
+        };
+    },
+
+    async getCustomerProductOrder(orderNbr) {
+        await this.ensureCustomerMonitoringTables();
+        const [orders] = await purchasePool.query(
+            `SELECT p.order_type AS orderType, p.invoice_ref AS orderNbr, 'Invoiced' AS status,
+                    p.customer_key AS customerId,
+                    MAX(p.customer_name) AS customerName,
+                    DATE_FORMAT(MIN(p.txn_date), '%Y-%m-%d') AS date,
+                    SUM(p.line_total) AS orderTotal,
+                    SUM(p.qty) AS orderedQty,
+                    MAX(p.product) AS description,
+                    '' AS customerOrder,
+                    MAX(p.branch_id) AS branchId,
+                    MAX(p.branch_name) AS branchName,
+                    MAX(p.salesperson) AS salesperson,
+                    MAX(p.created_by) AS createdBy
+             FROM cm_product_lines p
+             WHERE p.invoice_ref = ?
+             GROUP BY p.order_type, p.invoice_ref, p.customer_key
+             ORDER BY MIN(p.txn_date) DESC
+             LIMIT 1`,
+            [orderNbr]
+        );
+        const order = orders[0];
+        if (!order) return null;
+        const [lines] = await purchasePool.query(
+            `SELECT p.item_class AS inventoryId, p.product AS description, p.branch_id AS branchId,
+                    p.branch_name AS branchName, '' AS warehouseId, p.qty, p.unit_price AS unitPrice,
+                    p.discount_percent AS discountPercent, p.line_total AS amount, p.item_class AS itemClass
+             FROM cm_product_lines p
+             WHERE p.invoice_ref = ? AND p.order_type = ?
+             ORDER BY p.id`,
+            [order.orderNbr, order.orderType]
+        );
+        return { ...order, lines };
+    },
+
+    async getCustomerProductMachineLines(year, month = null) {
+        await this.ensureCustomerMonitoringTables();
+        const start = month ? `${year}-${String(month).padStart(2, "0")}-01` : `${year}-01-01`;
+        const end = month
+            ? `${year}-${String(month).padStart(2, "0")}-${String(new Date(Date.UTC(year, month, 0)).getUTCDate()).padStart(2, "0")}`
+            : `${year}-12-31`;
+        const classes = machineClassMatchValues();
+        const [lines] = await purchasePool.query(
+            `SELECT p.invoice_ref AS orderNbr, p.order_type AS orderType, p.product AS inventoryId, p.product AS description,
+                    p.qty, p.line_total AS amount, p.customer_key AS customerId, p.customer_name AS customerName,
+                    DATE_FORMAT(p.txn_date, '%Y-%m-%d') AS date, p.branch_id AS branchId, p.item_class AS itemClass
+             FROM cm_product_lines p
+             WHERE p.txn_date BETWEEN ? AND ?
+               AND (
+                    UPPER(TRIM(p.item_class)) IN (${classes.map(() => "?").join(",")})
+                    OR p.product REGEXP 'printer|laminator|plotter|router|flatbed cutter|bending machine|embroidery|heat press|sublimation machine'
+               )`,
+            [start, end, ...classes]
+        );
+        return lines.map((line) => {
+            const kind = classifyProductLine(line.itemClass, line.description);
+            return {
+                ...line,
+                reportClass: line.itemClass,
+                itemClass: kind.itemClass,
+                unlisted: kind.unlisted ? 1 : 0,
+                isMachine: kind.isMachine,
+            };
+        }).filter((line) => line.isMachine);
+    },
+
+    async getCustomerProductSupplies(year) {
+        await this.ensureCustomerMonitoringTables();
+        const classes = supplyClassMatchValues();
+        if (!classes.length) return [];
+        const [lines] = await purchasePool.query(
+            `SELECT p.customer_key AS customerId,
+                    p.order_type AS orderType,
+                    p.product AS inventoryId,
+                    p.product AS name,
+                    MAX(p.item_class) AS itemClass,
+                    DATE_FORMAT(p.txn_date, '%Y-%m') AS month,
+                    p.branch_id AS branchId,
+                    SUM(p.qty) AS qty,
+                    SUM(p.line_total) AS amount,
+                    DATE_FORMAT(MAX(p.txn_date), '%Y-%m-%d') AS lastDate
+             FROM cm_product_lines p
+             WHERE p.txn_date BETWEEN ? AND ?
+               AND UPPER(TRIM(p.item_class)) IN (${classes.map(() => "?").join(",")})
+             GROUP BY p.customer_key, p.order_type, p.product, DATE_FORMAT(p.txn_date, '%Y-%m'), p.branch_id`,
+            [`${year}-01-01`, `${year}-12-31`, ...classes]
+        );
+        return lines
+            .map((line) => ({ ...line, reportClass: line.itemClass, itemClass: itemClassCode(line.itemClass) }))
+            .filter((line) => isSupplyClass(line.itemClass));
+    },
+
+    async getCustomerMonitoringBoard({ year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [] }) {
+        await this.ensureCustomerMonitoringTables();
+        if (await this.customerProductYearReady(year)) {
+            return this.getCustomerProductBoard({ year, branchIds, months, allowedBranchIds, itemClasses, orderTypes });
+        }
+        const filtered = this.customerMonitoringScope({ year, branchIds, months, allowedBranchIds, orderTypes });
+        const open = this.customerMonitoringScope({ year, allowedBranchIds });
+        const typeScope = this.customerMonitoringScope({ year, branchIds, months, allowedBranchIds });
+        const customerSql = `SELECT o.customer_id AS customerId,
+                MAX(c.customer_name) AS customerName,
+                MAX(c.customer_status) AS customerStatus,
+                COUNT(*) AS orders,
+                SUM(o.order_total) AS orderTotal,
+                SUM(o.ordered_qty) AS orderedQty,
+                DATE_FORMAT(MAX(o.order_date), '%Y-%m-%d') AS lastOrderDate,
+                DATE_FORMAT(MIN(o.order_date), '%Y-%m-%d') AS firstOrderDate,
+                    GROUP_CONCAT(DISTINCT UPPER(TRIM(COALESCE(NULLIF(o.branch_id, ''), 'UNASSIGNED'))) ORDER BY o.branch_id SEPARATOR ',') AS branches,
+                    GROUP_CONCAT(DISTINCT o.order_type ORDER BY o.order_type SEPARATOR ',') AS orderTypes
+             FROM cm_orders o
+             LEFT JOIN cm_customers c ON c.customer_id = o.customer_id
+             WHERE ${filtered.where}
+             GROUP BY o.customer_id
+             ORDER BY orderTotal DESC`;
+        const branchSql = (scope) => `SELECT UPPER(TRIM(COALESCE(NULLIF(o.branch_id, ''), 'UNASSIGNED'))) AS branchId,
+                COUNT(*) AS orders,
+                COUNT(DISTINCT o.customer_id) AS customers,
+                SUM(o.order_total) AS orderTotal,
+                SUM(o.ordered_qty) AS orderedQty
+             FROM cm_orders o
+             WHERE ${scope.where}
+             GROUP BY branchId
+             ORDER BY orderTotal DESC`;
+        const monthSql = (scope) => `SELECT DATE_FORMAT(o.order_date, '%Y-%m') AS month,
+                COUNT(*) AS orders,
+                SUM(o.order_total) AS orderTotal,
+                SUM(o.ordered_qty) AS orderedQty
+             FROM cm_orders o
+             WHERE ${scope.where}
+             GROUP BY month`;
+        const [customers, branches, branchTotals, monthRows, yearMonths, coverage, orderTypeRows] = await Promise.all([
+            purchasePool.query(customerSql, filtered.params).then((result) => result[0]),
+            purchasePool.query(branchSql(open), open.params).then((result) => result[0]),
+            purchasePool.query(branchSql(filtered), filtered.params).then((result) => result[0]),
+            purchasePool.query(monthSql(filtered), filtered.params).then((result) => result[0]),
+            purchasePool.query(monthSql(open), open.params).then((result) => result[0]),
+            purchasePool.query(
+                `SELECT sync_month AS month, order_count AS orders,
+                        DATE_FORMAT(synced_at, '%Y-%m-%dT%H:%i:%s') AS syncedAt
+                 FROM cm_sync_months
+                 WHERE sync_year = ? AND error_message IS NULL
+                 ORDER BY sync_month`,
+                [year]
+            ).then((result) => result[0]),
+            purchasePool.query(
+                `SELECT o.order_type AS orderType, COUNT(*) AS orders, SUM(o.order_total) AS orderTotal
+                 FROM cm_orders o
+                 WHERE ${typeScope.where}
+                 GROUP BY o.order_type
+                 ORDER BY orderTotal DESC`,
+                typeScope.params
+            ).then((result) => result[0]),
+        ]);
+        return { customers, branches, branchTotals, months: monthRows, yearMonths, coverage, orderTypes: orderTypeRows, source: "SO" };
+    },
+
+    async getCustomerMonitoringOrderPage({ year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [], q = "", page = 1, pageSize = 25 }) {
+        await this.ensureCustomerMonitoringTables();
+        if (await this.customerProductYearReady(year)) {
+            return this.getCustomerProductOrderPage({ year, branchIds, months, allowedBranchIds, itemClasses, orderTypes, q, page, pageSize });
+        }
+        const scope = this.customerMonitoringScope({ year, branchIds, months, allowedBranchIds, orderTypes });
+        const where = [scope.where];
+        const params = [...scope.params];
+        const needle = String(q || "").trim();
+        const join = needle ? "LEFT JOIN cm_customers c ON c.customer_id = o.customer_id" : "";
+        if (needle) {
+            where.push("(o.order_nbr LIKE ? OR o.customer_id LIKE ? OR c.customer_name LIKE ?)");
+            const like = `%${needle}%`;
+            params.push(like, like, like);
+        }
+        const sqlWhere = where.join(" AND ");
+        const [[count]] = await purchasePool.query(
+            `SELECT COUNT(*) AS total FROM cm_orders o ${join} WHERE ${sqlWhere}`,
+            params
+        );
+        const size = Math.min(50, Math.max(1, Number(pageSize) || 25));
+        const current = Math.max(1, Number(page) || 1);
+        const [rows] = await purchasePool.query(
+            `SELECT o.order_type AS orderType, o.order_nbr AS orderNbr, o.status,
+                    DATE_FORMAT(o.order_date, '%Y-%m-%d') AS date,
+                    o.customer_id AS customerId,
+                    ${needle ? "c.customer_name" : "(SELECT customer_name FROM cm_customers WHERE customer_id = o.customer_id)"} AS customerName,
+                    UPPER(TRIM(COALESCE(NULLIF(o.branch_id, ''), 'UNASSIGNED'))) AS branchId,
+                    o.ordered_qty AS qty, o.order_total AS amount
+             FROM cm_orders o ${join}
+             WHERE ${sqlWhere}
+             ORDER BY o.order_date DESC, o.order_nbr ASC
+             LIMIT ? OFFSET ?`,
+            [...params, size, (current - 1) * size]
+        );
+        return { total: Number(count?.total) || 0, page: current, pageSize: size, rows };
+    },
+
+    async getCustomerMonitoringCustomerDetail({ year, customerId, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [] }) {
+        await this.ensureCustomerMonitoringTables();
+        if (await this.customerProductYearReady(year)) {
+            return this.getCustomerProductCustomerDetail({ year, customerId, branchIds, months, allowedBranchIds, itemClasses, orderTypes });
+        }
+        const scope = this.customerMonitoringScope({ year, branchIds, months, allowedBranchIds, orderTypes });
+        const params = [...scope.params, customerId];
+        const [summary] = await purchasePool.query(
+            `SELECT o.customer_id AS customerId,
+                    MAX(c.customer_name) AS customerName,
+                    MAX(c.customer_status) AS customerStatus,
+                    COUNT(*) AS orders,
+                    SUM(o.order_total) AS orderTotal,
+                    SUM(o.ordered_qty) AS orderedQty,
+                    DATE_FORMAT(MAX(o.order_date), '%Y-%m-%d') AS lastOrderDate,
+                    DATE_FORMAT(MIN(o.order_date), '%Y-%m-%d') AS firstOrderDate,
+                    GROUP_CONCAT(DISTINCT UPPER(TRIM(COALESCE(NULLIF(o.branch_id, ''), 'UNASSIGNED'))) ORDER BY o.branch_id SEPARATOR ',') AS branches,
+                    GROUP_CONCAT(DISTINCT o.order_type ORDER BY o.order_type SEPARATOR ',') AS orderTypes
+             FROM cm_orders o
+             LEFT JOIN cm_customers c ON c.customer_id = o.customer_id
+             WHERE ${scope.where} AND o.customer_id = ?
+             GROUP BY o.customer_id`,
+            params
+        );
+        if (!summary[0]) return null;
+        const [orders] = await purchasePool.query(
+            `SELECT o.order_type AS orderType, o.order_nbr AS orderNbr, o.status,
+                    DATE_FORMAT(o.order_date, '%Y-%m-%d') AS date,
+                    o.customer_id AS customerId,
+                    UPPER(TRIM(COALESCE(NULLIF(o.branch_id, ''), 'UNASSIGNED'))) AS branchId,
+                    o.ordered_qty AS qty, o.order_total AS amount
+             FROM cm_orders o
+             WHERE ${scope.where} AND o.customer_id = ?
+             ORDER BY o.order_date DESC, o.order_nbr ASC
+             LIMIT 40`,
+            params
+        );
+        const [[count]] = await purchasePool.query(
+            `SELECT COUNT(*) AS total FROM cm_orders o WHERE ${scope.where} AND o.customer_id = ?`,
+            params
+        );
+        const [[record]] = await purchasePool.query(
+            `SELECT customer_id AS customerId, customer_name AS customerName, customer_status AS customerStatus,
+                    customer_class AS customerClass, email, phone
+             FROM cm_customers WHERE customer_id = ? LIMIT 1`,
+            [customerId]
+        );
+        const [monthRows, branchRows, lineRows, lineMonthRows] = await Promise.all([
+            purchasePool.query(
+                `SELECT DATE_FORMAT(o.order_date, '%Y-%m') AS month,
+                        COUNT(*) AS orders,
+                        SUM(o.order_total) AS orderTotal,
+                        SUM(o.ordered_qty) AS orderedQty,
+                        MAX(o.order_total) AS largestOrder
+                 FROM cm_orders o
+                 WHERE ${scope.where} AND o.customer_id = ?
+                 GROUP BY month
+                 ORDER BY month`,
+                params
+            ).then((result) => result[0]),
+            purchasePool.query(
+                `SELECT UPPER(TRIM(COALESCE(NULLIF(o.branch_id, ''), 'UNASSIGNED'))) AS branchId,
+                        COUNT(*) AS orders,
+                        SUM(o.order_total) AS orderTotal
+                 FROM cm_orders o
+                 WHERE ${scope.where} AND o.customer_id = ?
+                 GROUP BY branchId
+                 ORDER BY orderTotal DESC`,
+                params
+            ).then((result) => result[0]),
+            purchasePool.query(
+                `SELECT TRIM(l.inventory_id) AS inventoryId,
+                        MAX(l.description) AS description,
+                        MAX(l.is_machine) AS isMachine,
+                        SUM(l.qty) AS qty,
+                        SUM(l.amount) AS amount,
+                        DATE_FORMAT(MAX(o.order_date), '%Y-%m-%d') AS lastDate
+                 FROM cm_order_lines l
+                 INNER JOIN cm_orders o ON o.order_type = l.order_type AND o.order_nbr = l.order_nbr
+                 WHERE ${scope.where} AND o.customer_id = ?
+                 GROUP BY TRIM(l.inventory_id)
+                 ORDER BY amount DESC
+                 LIMIT 8`,
+                params
+            ).then((result) => result[0]),
+            purchasePool.query(
+                `SELECT DATE_FORMAT(o.order_date, '%Y-%m') AS month
+                 FROM cm_order_lines l
+                 INNER JOIN cm_orders o ON o.order_type = l.order_type AND o.order_nbr = l.order_nbr
+                 WHERE ${scope.where} AND o.customer_id = ?
+                 GROUP BY month
+                 ORDER BY month`,
+                params
+            ).then((result) => result[0]),
+        ]);
+        return {
+            summary: summary[0],
+            orders,
+            orderCount: Number(count?.total) || orders.length,
+            record: record || null,
+            months: monthRows,
+            branches: branchRows,
+            lines: lineRows,
+            lineMonths: lineMonthRows.map((row) => row.month).filter(Boolean),
+            source: "SO",
+        };
+    },
+
+    async getCustomerMonitoringOrder(orderNbr) {
+        await this.ensureCustomerMonitoringTables();
+        const productOrder = await this.getCustomerProductOrder(orderNbr);
+        if (productOrder) return productOrder;
+        const [orders] = await purchasePool.query(
+            `SELECT order_type AS orderType, order_nbr AS orderNbr, status, customer_id AS customerId,
+                    DATE_FORMAT(order_date, '%Y-%m-%d') AS date, order_total AS orderTotal, ordered_qty AS orderedQty,
+                    description, customer_order AS customerOrder, branch_id AS branchId
+             FROM cm_orders
+             WHERE order_nbr = ?
+             LIMIT 1`,
+            [orderNbr]
+        );
+        const order = orders[0];
+        if (!order) return null;
+        const [lines] = await purchasePool.query(
+            `SELECT inventory_id AS inventoryId, description, branch_id AS branchId, warehouse_id AS warehouseId,
+                    qty, unit_price AS unitPrice, amount
+             FROM cm_order_lines
+             WHERE order_type = ? AND order_nbr = ?
+             ORDER BY line_nbr`,
+            [order.orderType, order.orderNbr]
+        );
+        return { ...order, lines };
     },
 
     /** Distinct item classes for the Stock Items filter dropdown. */
