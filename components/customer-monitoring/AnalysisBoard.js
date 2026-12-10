@@ -27,16 +27,19 @@ function RankList({ rows, labelOf, amountOf, detailOf }) {
     );
 }
 
-export default function AnalysisBoard({ analysis, months, loadingMachines, fmtMoney, fmtQty, branchName, chartsOnly = false, quietDays = 45 }) {
+export default function AnalysisBoard({ analysis, months, loadingMachines, fmtMoney, fmtQty, branchName, chartsOnly = false, quietDays = 45, section = "all", onSelectMonth }) {
     if (!analysis) return <p className="cm-empty">Loading the analysis for this selection.</p>;
+    const showMonths = section === "all" || section === "months";
+    const showMachines = section === "all" || section === "machines";
+    const showLists = !chartsOnly && section === "all";
     const pct = (value) => `${Math.round((Number(value) || 0) * 100)}%`;
     const monthRows = Array.isArray(months) ? months : [];
     const maxMonth = monthRows.reduce((highest, row) => Math.max(highest, Number(row.orderTotal) || 0), 0);
     const customers = (analysis.repeatCustomers || 0) + (analysis.oneTimeCustomers || 0);
 
     return (
-        <section className="cm-analysis cm-jump-target" id="cm-months">
-            {chartsOnly ? null : (
+        <section className="cm-analysis cm-jump-target" id={showMonths ? "cm-months" : "cm-machines"}>
+            {showLists ? (
                 <div className="cm-brief">
                     <p>
                         {customers
@@ -53,8 +56,9 @@ export default function AnalysisBoard({ analysis, months, loadingMachines, fmtMo
                         {" "}{fmtQty(analysis.quietCustomers)} customers ({pct(analysis.quietShare)}) have no completed order in the last {quietDays} days of this view.
                     </p>
                 </div>
-            )}
+            ) : null}
 
+            {showMonths ? (
             <article className="cm-panel">
                 <header>
                     <h3>Months</h3>
@@ -67,20 +71,29 @@ export default function AnalysisBoard({ analysis, months, loadingMachines, fmtMo
                 </header>
                 <div className="cm-month-chart" aria-label="Sales by month">
                     {monthRows.map((row) => {
-                        const height = maxMonth ? Math.round(((Number(row.orderTotal) || 0) / maxMonth) * 100) : 0;
+                        const missing = row.saved === false;
+                        const height = !missing && maxMonth ? Math.round(((Number(row.orderTotal) || 0) / maxMonth) * 100) : 0;
+                        const label = missing ? `${row.month}: not saved` : `${row.month}: ${fmtMoney(row.orderTotal)}`;
                         return (
-                            <div key={row.month} className="cm-month-col" title={`${row.month}: ${fmtMoney(row.orderTotal)}`}>
+                            <button
+                                key={row.month}
+                                type="button"
+                                className={`cm-month-col${missing ? " is-missing" : ""}`}
+                                title={label}
+                                onClick={() => onSelectMonth?.(String(row.month).slice(5, 7))}
+                            >
                                 <div className="cm-month-plot">
                                     <span style={{ height: `${height}%` }} />
                                 </div>
-                                <b>{monthName(row.month)}</b>
-                            </div>
+                                <b>{missing ? "—" : monthName(row.month)}</b>
+                            </button>
                         );
                     })}
                 </div>
             </article>
+            ) : null}
 
-            {chartsOnly ? null : (
+            {showLists ? (
             <div className="cm-analysis-grid">
                 <article className="cm-panel">
                     <header>
@@ -107,8 +120,9 @@ export default function AnalysisBoard({ analysis, months, loadingMachines, fmtMo
                     />
                 </article>
             </div>
-            )}
+            ) : null}
 
+            {showMachines ? (
             <article className="cm-panel">
                 <header>
                     <h3>Machines</h3>
@@ -127,6 +141,7 @@ export default function AnalysisBoard({ analysis, months, loadingMachines, fmtMo
                     />
                 )}
             </article>
+            ) : null}
         </section>
     );
 }

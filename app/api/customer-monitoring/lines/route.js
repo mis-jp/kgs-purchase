@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { MySqlService } from "@/services/mysql";
-import { customerMonitoringYears } from "@/lib/customer-monitoring";
+import { customerMonitoringYears, orderTypeKind } from "@/lib/customer-monitoring";
 import { getRequestBranchAccess, hasNoBranchAccess, normalizeBranchId } from "@/lib/branch-access";
 import { parseBranchIds, parseMonthFilter } from "@/lib/mobile-monitoring";
 
@@ -19,7 +19,10 @@ export async function GET(request) {
         }
         const month = monthText ? Number(monthText.slice(5, 7)) : null;
         const requested = new Set(parseBranchIds(searchParams.get("branch")));
-        const access = await getRequestBranchAccess(request);
+        const months = new Set(String(searchParams.get("months") || "").split(",").map((value) => value.trim().slice(-2)).filter((value) => /^\d{2}$/.test(value)));
+        const classes = new Set(String(searchParams.get("itemClass") || "").split(",").map((value) => value.trim().toLowerCase()).filter(Boolean));
+        const types = new Set(String(searchParams.get("orderType") || "").split(",").map((value) => orderTypeKind(value)).filter(Boolean));
+        const access = await getRequestBranchAccess(request, { failClosed: true });
         if (hasNoBranchAccess(access)) return NextResponse.json({ lines: [], hasMore: false, window: { year } }, NO_STORE);
         const allowed = access?.allBranches ? null : new Set((access?.branchIds || []).map(normalizeBranchId));
         const saved = await MySqlService.getCustomerMonitoringMachineLines(year, month);
@@ -27,10 +30,14 @@ export async function GET(request) {
             const branchId = String(line.branchId || "").trim().toUpperCase();
             if (allowed && !allowed.has(normalizeBranchId(branchId))) return false;
             if (requested.size && !requested.has(branchId)) return false;
+            if (months.size && !months.has(String(line.date || "").slice(5, 7))) return false;
+            if (classes.size && !classes.has(String(line.reportClass || line.itemClass || "").trim().toLowerCase())) return false;
+            if (types.size && !types.has(orderTypeKind(line.orderType))) return false;
             return true;
         }).map((line, index) => ({
             key: `${line.orderNbr}-${index}`,
             orderNbr: line.orderNbr,
+            orderType: line.orderType || "",
             customerId: line.customerId,
             customerName: line.customerName || "",
             date: line.date,

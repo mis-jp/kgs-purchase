@@ -39,6 +39,15 @@ export default function MachineBoard({
         setFocusId("");
     }, [mode, family, needle]);
 
+    useEffect(() => {
+        if (mode !== "customers" || !focusId) return undefined;
+        function onKey(event) {
+            if (event.key === "Escape") setFocusId("");
+        }
+        document.addEventListener("keydown", onKey);
+        return () => document.removeEventListener("keydown", onKey);
+    }, [mode, focusId]);
+
     const machines = useMemo(() => {
         return (coverage?.machines || []).filter((row) => {
             if (family && row.family !== family) return false;
@@ -94,7 +103,7 @@ export default function MachineBoard({
 
     return (
         <section className="cm-machines">
-            <div className="cm-metric-strip">
+            <div className="cm-metric-strip" data-tour="kpi-cards">
                 <div className="cm-metric"><span>On the list</span><b>{fmtQty(metrics.machines)}</b><small>Equipment catalog</small></div>
                 <div className="cm-metric"><span>Sold</span><b>{salesKnown ? fmtQty(metrics.sold) : "—"}</b><small>{salesKnown ? "Completed sale here" : "Machine sales did not load"}</small></div>
                 <div className="cm-metric"><span>Not sold</span><b>{salesKnown ? fmtQty(metrics.unsold) : "—"}</b><small>{salesKnown ? "On the list, no sale" : "Waiting for machine sales"}</small></div>
@@ -165,9 +174,8 @@ export default function MachineBoard({
             ) : null}
 
             {mode === "customers" ? (
-                <div className="cm-client-machines">
-                    <div className="db-table-wrap cm-machine-table">
-                        <table className="db-table db-table--fit">
+                <div className="db-table-wrap cm-machine-table">
+                    <table className="db-table db-table--fit">
                             <thead>
                                 <tr>
                                     <th>Client</th>
@@ -193,38 +201,44 @@ export default function MachineBoard({
                                 ))}
                             </tbody>
                         </table>
-                    </div>
-                    {focused ? (
-                        <aside className="cm-machine-focus">
-                            <header>
-                                <strong>{clientName(focused) || focused.customerId}</strong>
-                                <button type="button" onClick={() => onOpenCustomer?.(focused.customerId)}>Open customer</button>
-                            </header>
-                            <p>{focused.customerId}</p>
-                            <h3>Bought</h3>
-                            <ul className="cm-bought-list">
-                                {focused.bought.filter((row) => !family || row.family === family).map((row) => (
-                                    <li key={row.inventoryId}>
-                                        <b>{row.name || row.inventoryId}</b>
-                                        <span>{row.family} · {fmtQty(row.qty)} · {fmtMoney(row.amount)}</span>
-                                    </li>
-                                ))}
-                            </ul>
-                            <h3>Not bought</h3>
-                            {focused.missingByFamily.filter((group) => !family || group.family === family).map((group) => (
-                                <details key={group.family}>
-                                    <summary>{group.family} <em>{group.machines.length}</em></summary>
-                                    <ul>
-                                        {group.machines.slice(0, 12).map((row) => <li key={row.inventoryId}>{row.name || row.inventoryId}</li>)}
-                                        {group.machines.length > 12 ? <li>+ {group.machines.length - 12} more in this family</li> : null}
-                                    </ul>
-                                </details>
-                            ))}
-                        </aside>
-                    ) : <p className="cm-note cm-machine-placeholder">{!salesKnown ? "Machine sales did not load." : loading ? "Loading machine sales…" : "No client bought a machine in this selection."}</p>}
                 </div>
             ) : null}
 
+            {mode === "customers" && focused ? (
+                <div className="cm-modal-root" onClick={() => setFocusId("")}>
+                    <div className="cm-modal cm-machine-focus" role="dialog" aria-modal="true" aria-label="Machines this client bought" onClick={(event) => event.stopPropagation()}>
+                        <header>
+                            <div>
+                                <strong>{clientName(focused) || focused.customerId}</strong>
+                                <p>{focused.customerId}</p>
+                            </div>
+                            <div className="cm-modal-actions">
+                                <button type="button" onClick={() => { setFocusId(""); onOpenCustomer?.(focused.customerId); }}>Open customer</button>
+                                <button type="button" className="cm-modal-close" onClick={() => setFocusId("")} aria-label="Close">×</button>
+                            </div>
+                        </header>
+                        <h3>Bought</h3>
+                        <ul className="cm-bought-list">
+                            {focused.bought.filter((row) => !family || row.family === family).map((row) => (
+                                <li key={row.inventoryId}>
+                                    <b>{row.name || row.inventoryId}</b>
+                                    <span>{row.family} · {fmtQty(row.qty)} · {fmtMoney(row.amount)}</span>
+                                </li>
+                            ))}
+                        </ul>
+                        <h3>Not bought</h3>
+                        {focused.missingByFamily.filter((group) => !family || group.family === family).map((group) => (
+                            <details key={group.family}>
+                                <summary>{group.family} <em>{group.machines.length}</em></summary>
+                                <ul>
+                                    {group.machines.slice(0, 12).map((row) => <li key={row.inventoryId}>{row.name || row.inventoryId}</li>)}
+                                    {group.machines.length > 12 ? <li>+ {group.machines.length - 12} more in this family</li> : null}
+                                </ul>
+                            </details>
+                        ))}
+                    </div>
+                </div>
+            ) : null}
             {mode === "supplies" ? (
                 <div className="db-table-wrap cm-machine-table">
                     <table className="db-table db-table--fit">

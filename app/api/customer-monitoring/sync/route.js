@@ -3,6 +3,7 @@ import { AcumaticaService } from "@/services/acumatica";
 import { MySqlService } from "@/services/mysql";
 import { withAcumaticaCredential } from "@/lib/acumatica-system-auth";
 import { getSessionFromRequest } from "@/lib/session-store";
+import { getRequestBranchAccess, hasNoBranchAccess } from "@/lib/branch-access";
 import { customerMonitoringYears } from "@/lib/customer-monitoring";
 import { productMonthFingerprint } from "@/lib/customer-product-report";
 import { clearCustomerMonitoringYear } from "@/lib/customer-monitoring-cache";
@@ -24,6 +25,14 @@ export async function POST(request) {
         const lastMonth = year < now.getFullYear() ? 12 : now.getMonth() + 1;
         if (!Number.isInteger(month) || month < 1 || month > lastMonth) {
             return NextResponse.json({ message: "Choose a month that has already started." }, { status: 400, ...NO_STORE });
+        }
+
+        const access = await getRequestBranchAccess(request, { failClosed: true });
+        if (access?.user && access.user.role !== "admin") {
+            return NextResponse.json({ message: "Only an admin can sync the Customer Product Report." }, { status: 403, ...NO_STORE });
+        }
+        if (access?.failed || hasNoBranchAccess(access)) {
+            return NextResponse.json({ message: "This account has no branch access. Ask an admin to assign branches." }, { status: 403, ...NO_STORE });
         }
 
         const monthKey = `${year}-${String(month).padStart(2, "0")}`;
