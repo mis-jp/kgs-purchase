@@ -5,6 +5,8 @@ import {
     getPoDestinationIdsForBranch,
     isExcludedBranchAlias,
     isExcludedLocationAlias,
+    isKeptBranchId,
+    isBranchPickerId,
 } from "../lib/companies.js";
 import { isPackingSellableLine } from "../lib/packing-list.js";
 
@@ -23,14 +25,32 @@ test("junk / tech sites are not packing-list sellable; related metro dests are",
     assert.equal(isPackingSellableLine({ warehouseId: "DISCOUNTED", branchId: "BACOLOD" }), false);
     assert.equal(isPackingSellableLine({ warehouseId: "EXPIRED", branchId: "" }), false);
     assert.equal(isPackingSellableLine({ warehouseId: "DEMO", branchId: "" }), false);
-    assert.equal(isPackingSellableLine({ warehouseId: "SKYTECH", branchId: "" }), false);
-    assert.equal(isPackingSellableLine({ warehouseId: "SKYTECHMNL", branchId: "" }), false);
+    assert.equal(isPackingSellableLine({ warehouseId: "SKYTECH", branchId: "" }), true);
+    assert.equal(isPackingSellableLine({ warehouseId: "SKYTECHMNL", branchId: "" }), true);
+    assert.equal(isPackingSellableLine({ warehouseId: "KRAZY", branchId: "" }), true);
     assert.equal(isPackingSellableLine({ warehouseId: "MNL-TECH", branchId: "" }), false);
     assert.equal(isPackingSellableLine({ warehouseId: "SKY ECOM", branchId: "" }), false);
     assert.equal(isPackingSellableLine({ warehouseId: "TESTING", branchId: "" }), false);
     assert.equal(isPackingSellableLine({ warehouseId: "FOO-TECH-BAR", branchId: "" }), false);
 
     assert.equal(isExcludedBranchAlias("MAIN"), false);
+    assert.equal(isExcludedBranchAlias("SKYTECH"), false);
+    assert.equal(isExcludedBranchAlias("SKYTECHMNL"), false);
+    assert.equal(isExcludedBranchAlias("KRAZY"), false);
+    assert.equal(isKeptBranchId("SKYTECH"), true);
+    assert.equal(isExcludedBranchAlias("MNL-TECH"), true);
+    assert.equal(isBranchPickerId("CALBAYOG"), true);
+    assert.equal(isBranchPickerId("MDSCEBU"), true);
+    assert.equal(isBranchPickerId("ODEON"), true);
+    assert.equal(isBranchPickerId("ODEONMALL"), true);
+    assert.equal(isBranchPickerId("TPQC"), true);
+    assert.equal(isBranchPickerId("KMS"), true);
+    assert.equal(isBranchPickerId("KRAZY"), true);
+    assert.equal(isBranchPickerId("WH1"), false);
+    assert.equal(isBranchPickerId("MAIN2"), false);
+    assert.equal(isBranchPickerId("SKY ECOM"), false);
+    assert.equal(isBranchPickerId("MNL-MRILAO"), false);
+    assert.equal(isBranchPickerId("TECH-TAC"), false);
     assert.equal(isExcludedBranchAlias("MARILAO"), true);
     assert.equal(isExcludedBranchAlias("MNL-MRILAO"), true);
     assert.equal(isPackingSellableLine({ warehouseId: "", branchId: "" }), true);
@@ -85,6 +105,9 @@ test("branch stock groups drop excluded warehouses from Acumatica filter", () =>
     assert.ok(!getStockWarehouseIdsForBranch("MANILA").includes("MNL-MRILAO"));
     assert.ok(getStockWarehouseIdsForBranch("MANILA").includes("MANILA"));
     assert.ok(getStockWarehouseIdsForBranch("BACOLOD").includes("BACOLOD"));
+    assert.ok(getStockWarehouseIdsForBranch("SKYTECH").includes("SKYTECH"));
+    assert.ok(getStockWarehouseIdsForBranch("SKYTECHMNL").includes("SKYTECHMNL"));
+    assert.ok(getStockWarehouseIdsForBranch("KRAZY").includes("KRAZY"));
 });
 
 test("PO destinations keep related Manila / MAIN warehouses for packing match", () => {

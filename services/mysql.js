@@ -13,6 +13,8 @@ import {
     ECOM_BRANCH_ALIASES,
     isEcomBranchAlias,
     isExcludedBranchAlias,
+    isKeptBranchId,
+    isBranchPickerId,
     isWarehouseLikeAlias,
     isRetailReplenishmentBranch,
     sqlOnlyEcomBranches,
@@ -4418,7 +4420,7 @@ export const MySqlService = {
      * synced stock rows still appear when they exist in Acumatica.
      */
     async getReplenishmentBranches(companyId = "main") {
-        return getCached(`branches:repl:${companyId}`, 600_000, () =>
+        return getCached(`branches:repl:v3:${companyId}`, 600_000, () =>
             this._getReplenishmentBranchesUncached(companyId)
         );
     },
@@ -4426,7 +4428,10 @@ export const MySqlService = {
     async _getReplenishmentBranchesUncached(companyId = "main") {
         try {
             // Branch entity master only — do not merge Warehouse / inventory site IDs
-            const masterBranches = await this.getMasterBranches();
+            const [masterBranches, keptIds] = await Promise.all([
+                this.getMasterBranches(),
+                this.getKeptOperationalBranchIds(),
+            ]);
 
             const byId = new Map();
             const add = (id, name = "") => {
@@ -4448,6 +4453,7 @@ export const MySqlService = {
 
             add("MAIN", "MAIN");
             for (const b of masterBranches) add(b.branch_id || b.SiteID, b.branch_name || b.Description);
+            for (const id of keptIds) add(id, id);
 
             return [...byId.values()].sort((a, b) => {
                 if (a.SiteID === "MAIN") return -1;
@@ -5035,16 +5041,17 @@ export const MySqlService = {
      * Cached 10 min — invalidated on replaceMasterBranches / upsertBranches.
      */
     async getBranches(companyId = "main") {
-        return getCached(`branches:list:v2:${companyId}`, 600_000, () =>
+        return getCached(`branches:list:v4:${companyId}`, 600_000, () =>
             this._getBranchesUncached(companyId)
         );
     },
 
     async _getBranchesUncached(companyId = "main") {
         try {
-            const [masterBranches, inventoryIds] = await Promise.all([
+            const [masterBranches, inventoryIds, keptIds] = await Promise.all([
                 this.getMasterBranches(),
                 this.getInventoryBranchIds(companyId),
+                this.getKeptOperationalBranchIds(),
             ]);
 
             const byId = new Map();
@@ -5052,7 +5059,7 @@ export const MySqlService = {
                 const key = String(id || "").trim();
                 if (!key || key === "__catalog__") return;
                 if (isExcludedBranchAlias(key)) return;
-                if (isExcludedBranchAlias(name)) return;
+                if (name && isExcludedBranchAlias(name) && !isKeptBranchId(key)) return;
                 if (companyId === "ecommerce" && !isEcomBranchAlias(key)) return;
 
                 const upper = key.toUpperCase();
@@ -5081,6 +5088,9 @@ export const MySqlService = {
             for (const id of inventoryIds) {
                 add(id, "");
             }
+            for (const id of keptIds) {
+                add(id, "");
+            }
 
             // Always expose MAIN when browsing the main company
             if (companyId !== "ecommerce") {
@@ -5104,6 +5114,47 @@ export const MySqlService = {
             console.error("[MySQL getBranches Error]", err);
             return [];
         }
+    },
+
+    /**
+     * Sites that have stock or purchase orders but are missing from the branch master.
+     * Warehouses and non-sellable locations are left out.
+     */
+    async getKeptOperationalBranchIds() {
+        const found = new Set();
+        const take = (rows) => {
+            for (const row of rows || []) {
+                const id = String(row.id || "").trim().toUpperCase();
+                if (isBranchPickerId(id)) found.add(id);
+            }
+        };
+        try {
+            const [stock] = await purchasePool.query(
+                `SELECT DISTINCT UPPER(TRIM(warehouse_id)) AS id
+                 FROM \`${FORECAST_STOCK_TABLE}\`
+                 WHERE warehouse_id IS NOT NULL
+                   AND TRIM(warehouse_id) <> ''
+                   AND warehouse_id <> '__catalog__'`
+            );
+            take(stock);
+        } catch (err) {
+            console.warn("[MySQL kept stock branches]", err.message);
+        }
+        try {
+            const [lines] = await purchasePool.query(
+                `SELECT DISTINCT UPPER(TRIM(warehouse_id)) AS id
+                 FROM purchase_order_details
+                 WHERE warehouse_id IS NOT NULL AND TRIM(warehouse_id) <> ''
+                 UNION
+                 SELECT DISTINCT UPPER(TRIM(branch_id)) AS id
+                 FROM purchase_order_details
+                 WHERE branch_id IS NOT NULL AND TRIM(branch_id) <> ''`
+            );
+            take(lines);
+        } catch (err) {
+            console.warn("[MySQL kept PO branches]", err.message);
+        }
+        return [...found];
     },
 
     async getInventoryBranchIds(companyId = "main") {
