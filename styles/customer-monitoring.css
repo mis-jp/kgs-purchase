@@ -342,7 +342,7 @@
 }
 
 .cm-scope {
-    grid-template-columns: repeat(5, minmax(120px, 1fr)) auto;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
 }
 
 .cm-scope .cm-clear-filters {
@@ -795,10 +795,11 @@ button.cm-stat.is-on {
     width: 100%;
 }
 
-.cm-picker-root {
-    z-index: 120;
+.cm-modal-root.cm-picker-root {
+    z-index: 200;
     align-items: flex-start;
-    padding-top: 12vh;
+    justify-content: center;
+    padding: 10vh 1.25rem 1.5rem;
 }
 
 .cm-picker-modal {
