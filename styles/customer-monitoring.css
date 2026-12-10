@@ -2761,6 +2761,44 @@ button.cm-metric {
     padding: 0;
 }
 
+.cm-order-sheet {
+    max-height: min(68vh, 760px);
+    overflow: auto;
+    border: 1px solid var(--border-light);
+    border-radius: 14px;
+    background: var(--bg-surface);
+}
+
+.cm-order-sheet thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--bg-surface);
+}
+
+.cm-order-sheet tbody td {
+    padding-block: 0.72rem;
+    font-size: 0.9rem;
+    color: var(--text-primary);
+}
+
+.cm-order-sheet tbody tr {
+    background: transparent;
+}
+
+.cm-order-sheet tbody tr:hover td {
+    background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
+}
+
+.cm-invoice-table th:nth-child(1),
+.cm-invoice-table td:nth-child(1) { width: 18%; }
+.cm-invoice-table th:nth-child(2),
+.cm-invoice-table td:nth-child(2) { width: 28%; }
+.cm-invoice-table th:nth-child(3),
+.cm-invoice-table td:nth-child(3) { width: 34%; }
+.cm-invoice-table th:nth-child(4),
+.cm-invoice-table td:nth-child(4) { width: 20%; }
+
 .cm-line-list li {
     display: flex;
     justify-content: space-between;

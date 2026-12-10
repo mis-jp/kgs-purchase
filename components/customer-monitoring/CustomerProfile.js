@@ -94,18 +94,38 @@ export default function CustomerProfile({
                         <p className="cm-note">Showing the {orders.length} newest of {fmtQty ? fmtQty(orderCount) : orderCount}.</p>
                     ) : null}
                     {orders.length === 0 ? <p className="cm-note">No invoices in this selection.</p> : (
-                        <ul className="cm-order-menu">
-                            {orders.map((order) => (
-                                <li key={order.orderNbr}>
-                                    <button type="button" className="cm-order-line" onClick={() => onOpenOrder?.(order)}>
-                                        <span>{fmtDate ? fmtDate(order.date) : order.date}</span>
-                                        <span>{order.orderType ? `${order.orderType} ` : ""}{order.orderNbr}</span>
-                                        <span>{branchName ? (order.branchIds || []).map(branchName).join(", ") || "—" : ""}</span>
-                                        <span>{fmtMoney ? fmtMoney(order.amount) : order.amount}</span>
-                                    </button>
-                                </li>
-                            ))}
-                        </ul>
+                        <div className="db-table-wrap cm-order-sheet">
+                            <table className="db-table db-table--fit cm-invoice-table">
+                                <thead>
+                                    <tr>
+                                        <th>Date</th>
+                                        <th>Invoice</th>
+                                        <th>Branch</th>
+                                        <th className="cm-num">Amount</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {orders.map((order) => (
+                                        <tr
+                                            key={order.orderNbr}
+                                            className="cm-row"
+                                            tabIndex={0}
+                                            onClick={() => onOpenOrder?.(order)}
+                                            onKeyDown={(event) => {
+                                                if (event.key !== "Enter" && event.key !== " ") return;
+                                                event.preventDefault();
+                                                onOpenOrder?.(order);
+                                            }}
+                                        >
+                                            <td>{fmtDate ? fmtDate(order.date) : order.date}</td>
+                                            <td>{order.orderType ? `${order.orderType} ` : ""}{order.orderNbr}</td>
+                                            <td>{branchName ? (order.branchIds || []).map(branchName).join(", ") || "—" : "—"}</td>
+                                            <td className="cm-num">{fmtMoney ? fmtMoney(order.amount) : order.amount}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
                     )}
                 </div>
             ) : null}
