@@ -138,7 +138,7 @@
     display: flex;
     flex-direction: column;
     gap: 0.7rem;
-    padding: 0.95rem 1.5rem 0.85rem;
+    padding: 0.95rem 4.75rem 0.85rem 1.5rem;
     background: color-mix(in srgb, var(--bg-main) 92%, transparent);
     backdrop-filter: blur(18px);
 }
@@ -458,16 +458,17 @@
 }
 
 .cm-guide {
-    border: 1px solid var(--border-light);
-    background: var(--bg-surface);
-    border-radius: 14px;
-    padding: 0.75rem 1rem;
+    border: 0;
+    background: transparent;
+    border-radius: 0;
+    padding: 0;
 }
 
 .cm-guide summary {
     cursor: pointer;
-    font-weight: 750;
-    font-size: 0.9rem;
+    font-weight: 650;
+    font-size: 0.84rem;
+    color: var(--text-secondary);
 }
 
 .cm-guide ol {
@@ -1047,22 +1048,48 @@ button.cm-stat.is-on {
     background: rgba(59, 130, 246, 0.08);
 }
 
-.cm-detail {
+.cm-modal-root {
     position: fixed;
-    top: 0;
-    right: 0;
-    z-index: 50;
-    width: min(720px, 100vw);
-    height: 100vh;
+    inset: 0;
+    z-index: 80;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 4.75rem 1.25rem 1.5rem;
+    background: rgba(2, 6, 23, 0.62);
+    overflow: auto;
+}
+
+.cm-modal {
+    width: min(920px, 100%);
+    max-height: min(82vh, 860px);
     overflow: auto;
     background: var(--bg-surface);
     color: var(--text-primary);
-    border-left: 1px solid var(--border-light);
-    box-shadow: -12px 0 32px rgba(0, 0, 0, 0.28);
-    padding: 1rem 1.1rem 2rem;
+    border: 1px solid var(--border-light);
+    border-radius: 16px;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.4);
+    padding: 1.1rem 1.2rem 1.4rem;
 }
 
-.cm-detail header {
+.cm-modal-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    flex: 0 0 auto;
+}
+
+.cm-modal-close {
+    border: 0;
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 1.5rem;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 0.15rem;
+}
+
+.cm-modal header {
     display: flex;
     justify-content: space-between;
     align-items: flex-start;
@@ -1070,33 +1097,29 @@ button.cm-stat.is-on {
     margin-bottom: 0.8rem;
 }
 
-.cm-detail header > div {
+.cm-modal header > div {
     min-width: 0;
     flex: 1;
 }
 
-.cm-detail header strong {
+.cm-modal header strong {
     display: block;
     overflow-wrap: anywhere;
     line-height: 1.3;
 }
 
-.cm-detail header p,
+.cm-modal header p,
 .cm-detail-body p {
     margin: 0.25rem 0;
 }
 
-.cm-detail header button,
+.cm-modal header button,
 .cm-detail-body li button {
     border: 0;
     background: transparent;
     color: var(--text-primary);
     cursor: pointer;
     text-align: left;
-}
-
-.cm-detail header button {
-    font-size: 1.4rem;
 }
 
 .cm-detail-body h3 {
@@ -1135,13 +1158,13 @@ button.cm-stat.is-on {
     overflow-wrap: anywhere;
 }
 
-.cm-detail .db-table {
+.cm-modal .db-table {
     table-layout: fixed;
     width: 100%;
 }
 
-.cm-detail .db-table th,
-.cm-detail .db-table td {
+.cm-modal .db-table th,
+.cm-modal .db-table td {
     min-width: 0;
     overflow-wrap: anywhere;
     white-space: normal;
@@ -1392,7 +1415,7 @@ button.cm-stat.is-on {
     }
 
     .cm-header {
-        padding-inline: 0.85rem;
+        padding-inline: 0.85rem 4.25rem;
     }
 
     .cm-header-top {
@@ -1444,8 +1467,12 @@ button.cm-stat.is-on {
         width: 100%;
     }
 
-    .cm-detail {
-        width: 100vw;
+    .cm-modal-root {
+        padding: 4.25rem 0.75rem 1rem;
+    }
+
+    .cm-modal {
+        max-height: none;
     }
 
     .cm-assist {
@@ -1474,7 +1501,7 @@ button.cm-stat.is-on {
 }
 
 .cm-section-head .cm-note {
-    flex: 1 0 100%;
+    flex: 1 1 16rem;
 }
 
 .cm-segments {
@@ -1715,6 +1742,141 @@ button.cm-stat.is-on {
     align-items: center;
     gap: 0.35rem;
     min-width: 0;
+}
+
+button.cm-month-col {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+
+.cm-month-col.is-missing .cm-month-plot span {
+    min-height: 0;
+    height: 0 !important;
+    background: transparent;
+}
+
+.cm-compare {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 0.35rem;
+    min-height: 8rem;
+    margin-top: 0.75rem;
+}
+
+.cm-compare-col {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.3rem;
+    min-width: 0;
+}
+
+.cm-compare-plot {
+    flex: 1;
+    width: 100%;
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    min-height: 6rem;
+}
+
+.cm-compare-plot span {
+    flex: 1;
+    display: block;
+    background: #6d8cff;
+    min-height: 2px;
+    border-radius: 4px 4px 2px 2px;
+}
+
+.cm-compare-plot span.is-prior {
+    background: #c5d0f5;
+}
+
+.cm-compare-col b {
+    font-size: 0.68rem;
+    font-weight: 700;
+    color: var(--text-muted);
+}
+
+.cm-sort {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
+    padding: 0;
+}
+
+.cm-sort.is-on {
+    color: var(--text-primary);
+}
+
+.cm-export {
+    border: 1px solid var(--border-medium);
+    background: transparent;
+    color: inherit;
+    border-radius: 999px;
+    padding: 0.35rem 0.75rem;
+    font: inherit;
+    font-size: 0.82rem;
+    cursor: pointer;
+}
+
+.cm-export:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+.cm-more-row {
+    display: flex;
+    margin-top: 0.75rem;
+}
+
+.cm-filter-row.is-stack {
+    grid-template-columns: minmax(0, 22rem);
+}
+
+.cm-figure-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-bottom: 0.9rem;
+}
+
+.cm-figure-tabs button {
+    border: 1px solid var(--border-light);
+    background: transparent;
+    color: var(--text-primary);
+    border-radius: 999px;
+    padding: 0.28rem 0.7rem;
+    font: inherit;
+    font-size: 0.82rem;
+    cursor: pointer;
+}
+
+.cm-figure-tabs button.is-on {
+    border-color: var(--border-dark);
+    font-weight: 700;
+}
+
+.cm-figure-body > p {
+    margin: 0 0 0.75rem;
+}
+
+.cm-filter-modal .cm-more-row {
+    margin-top: 1rem;
+}
+
+.cm-filter-action .cm-export {
+    height: 42px;
+    width: 100%;
 }
 
 .cm-month-plot {
@@ -2059,6 +2221,38 @@ button.cm-stat.is-on {
     }
 }
 
+.cm-totals {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+}
+
+.cm-totals button {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.4rem;
+    border: 1px solid var(--border-light);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    border-radius: 999px;
+    padding: 0.35rem 0.8rem;
+    font: inherit;
+    font-size: 0.8rem;
+    font-weight: 650;
+    cursor: pointer;
+}
+
+.cm-totals button:hover {
+    border-color: var(--accent-primary);
+    color: var(--text-primary);
+}
+
+.cm-totals b {
+    color: var(--text-primary);
+    font-size: 0.92rem;
+    font-weight: 750;
+}
+
 .cm-metric-strip {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -2074,6 +2268,19 @@ button.cm-stat.is-on {
     border: 1px solid var(--border-light);
     border-radius: 14px;
     background: var(--bg-surface);
+}
+
+button.cm-metric {
+    width: 100%;
+    text-align: left;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+}
+
+.cm-metric-strip .cm-metric b {
+    font-size: 1.05rem;
+    overflow-wrap: anywhere;
 }
 
 .cm-metric span {
@@ -2404,6 +2611,12 @@ button.cm-stat.is-on {
     font-size: 0.8rem;
     font-weight: 700;
     cursor: pointer;
+}
+
+.cm-jumps button.is-active {
+    background: var(--accent-primary);
+    border-color: var(--accent-primary);
+    color: #fff;
 }
 
 .cm-jumps button:hover,

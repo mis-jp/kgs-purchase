@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { MySqlService } from "@/services/mysql";
+import { branchAllowed, getRequestBranchAccess } from "@/lib/branch-access";
 
 export const dynamic = "force-dynamic";
 
@@ -12,7 +13,8 @@ export async function GET(request) {
             return NextResponse.json({ message: "Order number is not valid." }, { status: 400, ...NO_STORE });
         }
         const order = await MySqlService.getCustomerMonitoringOrder(orderNbr);
-        if (!order) {
+        const access = await getRequestBranchAccess(request, { failClosed: true });
+        if (!order || !branchAllowed(access, order.branchId)) {
             return NextResponse.json({ message: "This order is not saved yet. Press Sync to store it." }, { status: 404, ...NO_STORE });
         }
         return NextResponse.json({

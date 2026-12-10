@@ -17,6 +17,7 @@ export async function GET(request) {
             report: loaded.report,
             unsoldMachines: loaded.machines.metrics?.unsold || 0,
             machineCount: loaded.machines.metrics?.machines || 0,
+            quietDays: loaded.filters?.quietDays || 45,
         });
         return mobileOk({
             year: loaded.year,

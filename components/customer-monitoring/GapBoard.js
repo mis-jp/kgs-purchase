@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { isOwnBranchCustomer } from "@/lib/customer-monitoring";
 import { buildSupplyGap } from "@/lib/supply-gap";
+import { downloadCsv } from "@/lib/download-csv";
 
 const MONTH_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -215,6 +216,22 @@ export default function GapBoard({
                     <button type="button" className={view === "client" ? "is-active" : ""} onClick={() => setView("client")}>Per client</button>
                     <button type="button" className={view === "machine" ? "is-active" : ""} onClick={() => setView("machine")}>Per machine</button>
                 </div>
+                <button
+                    type="button"
+                    className="cm-export"
+                    onClick={() => downloadCsv(
+                        `supply-gaps-${year}.csv`,
+                        ["Customer", "Customer id", "Missing", "Machines"],
+                        clients.map((row) => [
+                            row.customerName || row.customerId,
+                            row.customerId,
+                            visibleMissing(row.missing).map((group) => group.label).join("; "),
+                            (row.machines || []).map((machine) => machine.name).join("; "),
+                        ])
+                    )}
+                >
+                    Download this list
+                </button>
             </div>
             <div className="cm-gap-groups">
                 <div className="cm-gap-group">

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCustomerMonitoring, QUIET_AFTER_DAYS, branchFromSalesOrderNumber, isOwnBranchCustomer } from "../lib/customer-monitoring.js";
+import { buildCustomerMonitoring, QUIET_AFTER_DAYS, branchFromSalesOrderNumber, isOwnBranchCustomer, monthsWithCoverage, parseQuietDays, splitDocuments } from "../lib/customer-monitoring.js";
 import { pathAllowedForUser } from "../lib/module-access.js";
 
 test("completed orders roll up by customer, type, and quiet recency", () => {
@@ -86,6 +86,19 @@ test("branch accounts are not listed as customers", () => {
 test("sales order number series is the branch", () => {
     assert.equal(branchFromSalesOrderNumber("BCD2600001"), "BCD");
     assert.equal(branchFromSalesOrderNumber("000001"), "UNASSIGNED");
+});
+
+test("document split, follow-up days, and unsaved months stay explicit", () => {
+    assert.equal(parseQuietDays("60"), 60);
+    assert.equal(parseQuietDays("15"), 45);
+    assert.deepEqual(splitDocuments([
+        { orderType: "SO", orders: 4, orderTotal: 1000 },
+        { orderType: "CM", orders: 1, orderTotal: 80 },
+    ]), { salesOrders: 4, salesTotal: 1000, creditOrders: 1, creditTotal: 80 });
+    const months = monthsWithCoverage(2026, [{ month: "2026-01", orders: 2, orderTotal: 50, orderedQty: 1 }], [{ month: 1 }]);
+    assert.equal(months[0].saved, true);
+    assert.equal(months[1].saved, false);
+    assert.equal(months[1].orders, 0);
 });
 
 test("customer monitoring is its own module", () => {

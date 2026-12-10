@@ -201,3 +201,20 @@ test("follow-up days change who counts as quiet", () => {
     assert.match(brief.paragraphs.join(" "), /last 90 days/);
     assert.equal(brief.quietDays, 90);
 });
+
+test("analysis uses outside sales and the selected follow-up line", () => {
+    const analysis = buildCustomerAnalysis({
+        customers: [
+            { customerId: "BIG", customerName: "Luis Herrera", orders: 2, orderTotal: 800, daysSinceLastOrder: 60 },
+            { customerId: "MAIN", customerName: "Kelin Graphics System Corp (MNL)", orders: 4, orderTotal: 4000, daysSinceLastOrder: 10 },
+        ],
+        metrics: { orderTotal: 4800, orders: 6, customers: 2, quietCustomers: 1 },
+        months: [],
+        branches: [],
+    }, { metrics: {}, families: [], customers: [] }, { quietDays: 90 });
+    assert.equal(analysis.averageOrder, 400);
+    assert.equal(analysis.repeatShare, 1);
+    assert.equal(analysis.quietCustomers, 0);
+    assert.equal(analysis.quietDays, 90);
+    assert.equal(analysis.houseCustomers, 1);
+});

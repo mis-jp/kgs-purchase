@@ -18,8 +18,12 @@ export async function GET(request) {
             filters: loaded.filters,
             options: loaded.options,
             analysis: loaded.syncedAt || loaded.restricted
-                ? buildCustomerAnalysis(loaded.report, loaded.machines)
+                ? buildCustomerAnalysis(loaded.report, loaded.machines, { quietDays: loaded.filters?.quietDays || 45 })
                 : null,
+            salespeople: loaded.salespeople || [],
+            discount: loaded.discount || null,
+            documents: loaded.documents || null,
+            compare: loaded.compare || null,
         });
     } catch (err) {
         return mobileFail(err.status || 502, err.message || "Could not load the analysis.");

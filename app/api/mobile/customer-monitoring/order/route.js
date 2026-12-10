@@ -1,4 +1,5 @@
 import { MySqlService } from "@/services/mysql";
+import { branchAllowed, getRequestBranchAccess } from "@/lib/branch-access";
 import { mobileFail, mobileOk, mobileOptions } from "../_lib";
 
 export const dynamic = "force-dynamic";
@@ -12,7 +13,8 @@ export async function GET(request) {
         const orderNbr = String(new URL(request.url).searchParams.get("nbr") || "").trim();
         if (!/^[A-Za-z0-9-]{1,40}$/.test(orderNbr)) return mobileFail(400, "Order number is not valid.");
         const order = await MySqlService.getCustomerMonitoringOrder(orderNbr);
-        if (!order) return mobileFail(404, "This order is not saved yet.");
+        const access = await getRequestBranchAccess(request, { failClosed: true });
+        if (!order || !branchAllowed(access, order.branchId)) return mobileFail(404, "This order is not saved yet.");
         return mobileOk({
             order: {
                 orderType: order.orderType,

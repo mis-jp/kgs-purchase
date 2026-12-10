@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { MySqlService } from "@/services/mysql";
-import { QUIET_AFTER_DAYS, buildCustomerMonitoring, customerMonitoringYears, isOwnBranchCustomer, orderTypeKind, yearEndDate } from "@/lib/customer-monitoring";
+import { QUIET_AFTER_DAYS, buildCustomerMonitoring, customerMonitoringYears, isOwnBranchCustomer, monthsWithCoverage, orderTypeKind, shapeDiscount, shapeSalespeople, splitDocuments, yearEndDate } from "@/lib/customer-monitoring";
 import { getRequestBranchAccess, hasNoBranchAccess, normalizeBranchId } from "@/lib/branch-access";
 import { WEB_SUBMODULES, parseBranchIds, parseMonthFilter } from "@/lib/mobile-monitoring";
 import { rememberCustomerMonitoringYear } from "@/lib/customer-monitoring-cache";
@@ -8,7 +8,7 @@ import { rememberCustomerMonitoringYear } from "@/lib/customer-monitoring-cache"
 export const dynamic = "force-dynamic";
 
 const NO_STORE = { headers: { "Cache-Control": "no-store" } };
-const VIEWS = new Set(["board", "orders", "customer", "full"]);
+const VIEWS = new Set(["board", "orders", "customer", "full", "compare"]);
 
 function restrictOrders(orders, access) {
     if (access?.allBranches) return orders;
@@ -77,19 +77,19 @@ function parseOrderTypes(value) {
     return [...new Set(String(value || "").split(",").map((item) => orderTypeKind(item)).filter(Boolean))];
 }
 
-function fillMonths(year, rows) {
-    const byKey = new Map((rows || []).map((row) => [String(row.month), {
-        month: String(row.month),
-        orders: Number(row.orders) || 0,
-        orderTotal: Number(row.orderTotal) || 0,
-        orderedQty: Number(row.orderedQty) || 0,
-    }]));
-    const filled = [];
-    for (let month = 1; month <= 12; month += 1) {
-        const key = `${year}-${String(month).padStart(2, "0")}`;
-        filled.push(byKey.get(key) || { month: key, orders: 0, orderTotal: 0, orderedQty: 0 });
-    }
-    return filled;
+function fillMonths(year, rows, coverage) {
+    return monthsWithCoverage(year, rows, coverage);
+}
+
+function shapeCompare(year, rollup, itemClasses = []) {
+    const months = fillMonths(year, rollup?.months, rollup?.coverage);
+    return {
+        year,
+        orders: months.reduce((sum, row) => sum + row.orders, 0),
+        orderTotal: months.reduce((sum, row) => sum + row.orderTotal, 0),
+        months,
+        classesApplied: itemClasses.length === 0 || rollup?.source === "CM",
+    };
 }
 
 function metricsFrom(customers) {
@@ -186,7 +186,7 @@ export async function GET(request) {
         const q = String(searchParams.get("q") || "").trim().toLowerCase();
         const filters = { year, branch, months: monthKeys, itemClass: itemClasses, orderType: orderTypes, q, view };
 
-        const access = await getRequestBranchAccess(request);
+        const access = await getRequestBranchAccess(request, { failClosed: true });
         if (hasNoBranchAccess(access)) {
             return NextResponse.json({
                 view,
@@ -322,6 +322,30 @@ export async function GET(request) {
         }
 
         const accessKey = access?.allBranches ? "*" : (access?.branchIds || []).map(normalizeBranchId).sort().join(",");
+        if (view === "compare") {
+            const priorYear = year - 1;
+            if (!customerMonitoringYears(now).includes(priorYear)) {
+                return NextResponse.json({ compare: null }, NO_STORE);
+            }
+            try {
+                const rollup = await rememberCustomerMonitoringYear(
+                    `${priorYear}:months:${accessKey}:${branch.join(",")}:${monthKeys.join(",")}:${itemClasses.join("|")}:${orderTypes.join("|")}`,
+                    () => MySqlService.getCustomerMonitoringMonthRollup({
+                        year: priorYear,
+                        branchIds: branch,
+                        months: monthKeys,
+                        allowedBranchIds,
+                        itemClasses,
+                        orderTypes,
+                    })
+                );
+                return NextResponse.json({ compare: shapeCompare(priorYear, rollup, itemClasses) }, NO_STORE);
+            } catch (err) {
+                console.warn("[Customer Monitoring] prior year", err.message);
+                return NextResponse.json({ compare: null }, NO_STORE);
+            }
+        }
+
         const board = await rememberCustomerMonitoringYear(
             `${year}:board:buyers:${accessKey}:${branch.join(",")}:${monthKeys.join(",")}:${itemClasses.join("|")}:${orderTypes.join("|")}`,
             () => MySqlService.getCustomerMonitoringBoard({ year, branchIds: branch, months: monthKeys, allowedBranchIds, itemClasses, orderTypes })
@@ -330,6 +354,7 @@ export async function GET(request) {
         const customers = decorated.filter((row) => !isOwnBranchCustomer(row));
         const sales = metricsFrom(decorated);
         const buyers = metricsFrom(customers);
+        const documents = splitDocuments(board.documents || []);
         const coverage = (board.coverage || []).map((row) => ({
             month: `${year}-${String(row.month).padStart(2, "0")}`,
             complete: true,
@@ -355,11 +380,15 @@ export async function GET(request) {
                 orderedQty: sales.orderedQty,
                 customers: buyers.customers,
                 quietCustomers: buyers.quietCustomers,
+                ...documents,
             },
+            salespeople: shapeSalespeople(board.salespeople),
+            discount: shapeDiscount(board.discount),
+            compare: null,
             branches: decorateBranches(board.branches),
             branchTotals: decorateBranches(board.branchTotals),
-            months: fillMonths(year, board.months),
-            yearMonths: fillMonths(year, board.yearMonths),
+            months: fillMonths(year, board.months, board.coverage),
+            yearMonths: fillMonths(year, board.yearMonths, board.coverage),
             itemClasses: (board.itemClasses || []).map((row) => ({
                 itemClass: String(row.itemClass || "").trim(),
                 lines: Number(row.lines) || 0,

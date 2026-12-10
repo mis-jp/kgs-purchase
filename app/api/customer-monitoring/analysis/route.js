@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { buildCustomerAnalysis } from "@/lib/customer-analysis";
+import { parseQuietDays } from "@/lib/customer-monitoring";
 import { loadMobileYear } from "@/app/api/mobile/customer-monitoring/_lib";
 
 export const dynamic = "force-dynamic";
@@ -15,7 +16,11 @@ export async function GET(request) {
             restricted: loaded.restricted,
             filters: loaded.filters,
             options: loaded.options,
-            analysis: buildCustomerAnalysis(loaded.report, loaded.machines),
+            analysis: buildCustomerAnalysis(loaded.report, loaded.machines, { quietDays: parseQuietDays(loaded.filters?.quietDays) }),
+            salespeople: loaded.salespeople || [],
+            discount: loaded.discount || null,
+            documents: loaded.documents || null,
+            compare: loaded.compare || null,
         }, NO_STORE);
     } catch (err) {
         console.error("[Customer analysis]", err);

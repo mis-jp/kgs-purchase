@@ -1,24 +1,31 @@
 "use client";
 
-export default function BookBrief({ brief, fmtMoney, fmtQty, branchName, onOpenCustomer, onSelectBranch }) {
+export default function BookBrief({ brief, fmtMoney, fmtQty, branchName, onOpenCustomer, onSelectBranch, part = "all" }) {
     if (!brief) return null;
+    const story = part === "all" || part === "story";
+    const lists = part === "all" || part === "lists";
 
     const shareLabel = (share) => (share > 0 && share < 0.01 ? "under 1%" : `${Math.round(share * 100)}%`);
     const followDays = brief.quietDays || 45;
 
     return (
         <section className="cm-book cm-jump-target" id="cm-overview" aria-label="This selection">
-            <div className="cm-brief">
-                {brief.paragraphs.map((paragraph, index) => <p key={index}>{paragraph}</p>)}
-            </div>
-            <dl className="cm-facts">
-                {brief.facts.map((fact) => (
-                    <div key={fact.label}>
-                        <dt>{fact.label}</dt>
-                        <dd>{fact.value}</dd>
+            {story ? (
+                <>
+                    <div className="cm-brief">
+                        {brief.paragraphs.map((paragraph, index) => <p key={index}>{paragraph}</p>)}
                     </div>
-                ))}
-            </dl>
+                    <dl className="cm-facts">
+                        {brief.facts.map((fact) => (
+                            <div key={fact.label}>
+                                <dt>{fact.label}</dt>
+                                <dd>{fact.value}</dd>
+                            </div>
+                        ))}
+                    </dl>
+                </>
+            ) : null}
+            {lists ? (
             <div className="cm-analysis-grid">
                 <article className="cm-panel">
                     <header>
@@ -77,6 +84,7 @@ export default function BookBrief({ brief, fmtMoney, fmtQty, branchName, onOpenC
                     ) : <p className="cm-note">{brief.outsideCustomers ? `No outside customer is past ${followDays} days.` : "No outside customers in this selection."}</p>}
                 </article>
             </div>
+            ) : null}
         </section>
     );
 }
