@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import PaginationBar from "@/components/PaginationBar";
+import PickerModal from "@/components/customer-monitoring/PickerModal";
 import { isOwnBranchCustomer } from "@/lib/customer-monitoring";
 
 const PAGE_SIZE = 25;
@@ -119,15 +120,29 @@ export default function MachineBoard({
                         </button>
                     ))}
                 </div>
-                <label className="cm-family-select">
+                <div className="cm-filter cm-family-select">
                     <span>Family</span>
-                    <select value={family} onChange={(event) => onFamily?.(event.target.value)} aria-label="Machine family">
-                        <option value="">All families</option>
-                        {(coverage?.families || []).map((row) => (
-                            <option key={row.family} value={row.family}>{row.family} · {row.sold}/{row.machines}</option>
-                        ))}
-                    </select>
-                </label>
+                    <PickerModal
+                        value={family || "All families"}
+                        title="Machine family"
+                        hint="Sold and catalog counts are for this selection."
+                        multiple={false}
+                    >
+                        {(close) => (
+                            <>
+                                <button type="button" role="option" aria-selected={!family} className={!family ? "is-current" : ""} onClick={() => { onFamily?.(""); close(); }}>
+                                    <span>All families</span>
+                                </button>
+                                {(coverage?.families || []).map((row) => (
+                                    <button key={row.family} type="button" role="option" aria-selected={family === row.family} className={family === row.family ? "is-current" : ""} onClick={() => { onFamily?.(row.family); close(); }}>
+                                        <span>{row.family}</span>
+                                        <span className="cm-menu-meta"><em>{row.sold}/{row.machines}</em></span>
+                                    </button>
+                                ))}
+                            </>
+                        )}
+                    </PickerModal>
+                </div>
             </div>
             <p className="cm-intro">{loading ? "Loading machine sales…" : active[2]}</p>
 

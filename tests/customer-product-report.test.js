@@ -10,6 +10,7 @@ import {
     lineFromRowXml,
     linesFromProductXml,
     parseReportDate,
+    reportDateSlices,
     productMonthFingerprint,
     productReportRequestBody,
 } from "../lib/customer-product-report.js";
@@ -58,4 +59,14 @@ test("the sync request asks the customer product report for one date range", () 
     assert.equal(data.data.parameters.find((row) => row.name === "StartDate").value, "12/1/2026 12:00:00 AM");
     assert.equal(data.data.parameters.find((row) => row.name === "Warehouse").value, null);
     assert.equal(productMonthFingerprint([{ lineTotal: 10 }, { lineTotal: 2.5 }]), "2:12.50");
+});
+
+test("a month export is split into weeks", () => {
+    assert.deepEqual(reportDateSlices("2026-12-01", "2026-12-31"), [
+        ["2026-12-01", "2026-12-07"],
+        ["2026-12-08", "2026-12-14"],
+        ["2026-12-15", "2026-12-21"],
+        ["2026-12-22", "2026-12-28"],
+        ["2026-12-29", "2026-12-31"],
+    ]);
 });

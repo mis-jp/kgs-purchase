@@ -529,15 +529,16 @@ export const AcumaticaService = {
         const authHeaders = isBearer
             ? { "Authorization": `Bearer ${credential.slice(10)}` }
             : { "Cookie": credential || "" };
+        const { maxAttempts: attemptLimit, ...fetchOptions } = options;
+        const maxAttempts = Math.min(5, Math.max(1, Number(attemptLimit) || 5));
 
-        const maxAttempts = 5;
         let lastError = null;
         for (let attempts = 1; attempts <= maxAttempts; attempts++) {
             try {
-                await waitWhileAcumaticaBusy(options.signal);
+                await waitWhileAcumaticaBusy(fetchOptions.signal);
                 const res = await fetch(url, {
-                    ...options,
-                    headers: { "Accept": "application/json", "User-Agent": "Mozilla/5.0", ...authHeaders, ...options.headers },
+                    ...fetchOptions,
+                    headers: { "Accept": "application/json", "User-Agent": "Mozilla/5.0", ...authHeaders, ...fetchOptions.headers },
                     cache: 'no-store',
                 });
                 if (res.status === 401) {
@@ -1048,14 +1049,26 @@ export const AcumaticaService = {
         const site = String(process.env.ACUMATICA_BASE_URL || "").replace(/\/$/, "");
         const company = String(process.env.ACUMATICA_COMPANY || process.env.ACU_COMPANY || PRODUCT_REPORT_COMPANY).trim() || PRODUCT_REPORT_COMPANY;
         const url = `${site}/ERP/Export/GenInqExcelQuery.axd?companyid=${encodeURIComponent(company)}`;
-        const res = await this.fetchWithRetry(url, cookie, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/x-www-form-urlencoded",
-                Accept: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/octet-stream, */*",
-            },
-            body: productReportRequestBody({ startDate, endDate, customer, branch, itemClass, company }),
-        });
+        let res;
+        try {
+            res = await this.fetchWithRetry(url, cookie, {
+                method: "POST",
+                maxAttempts: 2,
+                signal: AbortSignal.timeout(70000),
+                headers: {
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    Accept: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/octet-stream, */*",
+                },
+                body: productReportRequestBody({ startDate, endDate, customer, branch, itemClass, company }),
+            });
+        } catch (err) {
+            if (err?.name === "AbortError" || err?.name === "TimeoutError") {
+                const timeout = new Error(`The Customer Product Report took too long for ${startDate} to ${endDate}.`);
+                timeout.status = 504;
+                throw timeout;
+            }
+            throw err;
+        }
         const buffer = Buffer.from(await res.arrayBuffer());
         if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b) {
             const preview = buffer.slice(0, 160).toString("utf8").replace(/\s+/g, " ").trim();

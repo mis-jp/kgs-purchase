@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import PickerModal from "@/components/customer-monitoring/PickerModal";
 import { isOwnBranchCustomer } from "@/lib/customer-monitoring";
 import { buildSupplyGap } from "@/lib/supply-gap";
 import { downloadCsv } from "@/lib/download-csv";
@@ -77,6 +78,7 @@ export default function GapBoard({
     supplyKind = "all",
 }) {
     const [customerId, setCustomerId] = useState("");
+    const [customerQuery, setCustomerQuery] = useState("");
     const [search, setSearch] = useState("");
     const [boughtMonth, setBoughtMonth] = useState(false);
     const [quietMonth, setQuietMonth] = useState(false);
@@ -191,17 +193,34 @@ export default function GapBoard({
             </header>
 
             <div className="cm-gap-filters">
-                <label className="cm-gap-customer">
+                <div className="cm-filter cm-gap-customer">
                     <span>Customer</span>
-                    <select value={customerId} onChange={(event) => setCustomerId(event.target.value)} aria-label="Customer">
-                        <option value="">All matching customers</option>
-                        {options.map((row) => (
-                            <option key={row.customerId} value={row.customerId}>
-                                {row.customerName || row.customerId}
-                            </option>
-                        ))}
-                    </select>
-                </label>
+                    <PickerModal
+                        value={customerId ? (options.find((row) => row.customerId === customerId)?.customerName || customerId) : "All matching customers"}
+                        title="Customer"
+                        hint="This list is the customers who match the checks below."
+                        multiple={false}
+                        query={customerQuery}
+                        onQuery={setCustomerQuery}
+                    >
+                        {(close) => {
+                            const needle = customerQuery.trim().toLowerCase();
+                            const visible = options.filter((row) => `${row.customerName || ""} ${row.customerId}`.toLowerCase().includes(needle));
+                            return (
+                                <>
+                                    <button type="button" role="option" aria-selected={!customerId} className={!customerId ? "is-current" : ""} onClick={() => { setCustomerId(""); close(); }}>
+                                        <span>All matching customers</span>
+                                    </button>
+                                    {visible.map((row) => (
+                                        <button key={row.customerId} type="button" role="option" aria-selected={customerId === row.customerId} className={customerId === row.customerId ? "is-current" : ""} onClick={() => { setCustomerId(row.customerId); close(); }}>
+                                            <span>{row.customerName || row.customerId}</span>
+                                        </button>
+                                    ))}
+                                </>
+                            );
+                        }}
+                    </PickerModal>
+                </div>
                 <label className="cm-gap-customer">
                     <span>Find</span>
                     <input

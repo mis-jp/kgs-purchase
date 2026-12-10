@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { fetchWithAuth } from "@/lib/api-client";
 import PaginationBar from "@/components/PaginationBar";
 import { customerMonitoringYears, isOwnBranchCustomer, orderTypeKind, orderTypeLabel } from "@/lib/customer-monitoring";
@@ -8,9 +9,9 @@ import { buildBookBrief, buildCustomerAnalysis, buildCustomerProfile, customerIs
 import { buildMachineCoverage } from "@/lib/machines";
 import { buildSupplyGap, summarizeSupplies } from "@/lib/supply-gap";
 import CommandAssistant from "@/components/customer-monitoring/CommandAssistant";
+import PickerModal from "@/components/customer-monitoring/PickerModal";
 import AnalysisBoard from "@/components/customer-monitoring/AnalysisBoard";
 import BookBrief from "@/components/customer-monitoring/BookBrief";
-import CustomerProfile from "@/components/customer-monitoring/CustomerProfile";
 import GapBoard from "@/components/customer-monitoring/GapBoard";
 import MachineBoard from "@/components/customer-monitoring/MachineBoard";
 import SelectionInsights from "@/components/customer-monitoring/SelectionInsights";
@@ -30,7 +31,6 @@ const TABS = [
 const ANALYSIS_PAGES = [
     { id: "overview", label: "Overview" },
     { id: "rankings", label: "Rankings" },
-    { id: "customer", label: "One customer" },
     { id: "months", label: "Months" },
     { id: "machines", label: "Machines" },
     { id: "supplies", label: "Supplies" },
@@ -80,64 +80,25 @@ function toggleSelection(current, id) {
     return [...current, id];
 }
 
-function SelectionMenu({ label, open, onToggle, query, onQuery, onSelectAll, onClear, hideActions, empty, children }) {
-    const searchRef = useRef(null);
-    const onToggleRef = useRef(onToggle);
-    onToggleRef.current = onToggle;
-
-    useEffect(() => {
-        if (!open) return undefined;
-        const frame = requestAnimationFrame(() => searchRef.current?.focus());
-        function onKey(event) {
-            if (event.key !== "Escape") return;
-            if (searchRef.current && document.activeElement === searchRef.current && searchRef.current.value) return;
-            onToggleRef.current();
-        }
-        document.addEventListener("keydown", onKey);
-        return () => {
-            cancelAnimationFrame(frame);
-            document.removeEventListener("keydown", onKey);
-        };
-    }, [open]);
-
+function SelectionMenu({ label, title, hint, open, onToggle, query, onQuery, onSelectAll, onClear, hideActions, empty, children }) {
     return (
-        <div className={`cm-picker${open ? " is-open" : ""}`}>
-            <button type="button" className={`cm-branch-btn${open ? " is-open" : ""}`} aria-expanded={open} aria-haspopup="listbox" onClick={onToggle}>
-                <span className="cm-branch-label">{label}</span>
-                <svg className="cm-chevron" viewBox="0 0 20 20" aria-hidden="true">
-                    <path d="M5.5 7.75L10 12.25 14.5 7.75" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-            </button>
-            {open ? (
-                <div className="cm-menu" role="listbox">
-                    {onQuery ? (
-                        <label className="cm-menu-search">
-                            <svg viewBox="0 0 24 24" aria-hidden="true">
-                                <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.8" />
-                                <path d="M16 16.5L20 20.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-                            </svg>
-                            <input
-                                ref={searchRef}
-                                type="search"
-                                value={query}
-                                placeholder="Search"
-                                onChange={(event) => onQuery(event.target.value)}
-                            />
-                        </label>
-                    ) : null}
-                    {hideActions ? null : (
-                        <div className="cm-menu-actions">
-                            <button type="button" onClick={onSelectAll}>Select all</button>
-                            <button type="button" className="is-muted" onClick={onClear}>Clear</button>
-                        </div>
-                    )}
-                    <div className="cm-menu-list">
-                        {children}
-                        {empty ? <p className="cm-menu-empty">{empty}</p> : null}
-                    </div>
-                </div>
-            ) : null}
-        </div>
+        <PickerModal
+            value={label}
+            title={title || label}
+            hint={hint}
+            open={open}
+            multiple={!hideActions}
+            query={query}
+            onQuery={onQuery}
+            onSelectAll={onSelectAll}
+            onClear={onClear}
+            empty={empty}
+            onOpenChange={(next) => {
+                if (next !== open) onToggle();
+            }}
+        >
+            {children}
+        </PickerModal>
     );
 }
 
@@ -189,7 +150,6 @@ export default function CustomerMonitoringPage() {
     const [detailLoading, setDetailLoading] = useState(false);
     const [detailError, setDetailError] = useState("");
     const [focusId, setFocusId] = useState("");
-    const [profileQuery, setProfileQuery] = useState("");
     const [profilePayload, setProfilePayload] = useState(null);
     const [profileLoading, setProfileLoading] = useState(false);
     const [profileError, setProfileError] = useState("");
@@ -218,7 +178,11 @@ export default function CustomerMonitoringPage() {
         if (params.get("orderType")) setSelectedTypes(params.get("orderType").split(",").map((item) => item.trim()).filter(Boolean));
         const days = Number(params.get("quietDays"));
         if ([30, 45, 60, 90].includes(days)) setQuietDays(days);
-        if (params.get("customer")) setFocusId(params.get("customer"));
+        if (params.get("customer")) {
+            const customerId = params.get("customer");
+            setFocusId(customerId);
+            setDetail({ kind: "customer", row: { customerId } });
+        }
         const role = window.localStorage.getItem("userRole");
         if (role && role !== "admin") setCanSync(false);
         urlReady.current = false;
@@ -238,7 +202,7 @@ export default function CustomerMonitoringPage() {
         if (selectedClasses.length) params.set("itemClass", selectedClasses.join(","));
         if (selectedTypes.length) params.set("orderType", selectedTypes.join(","));
         if (quietDays !== 45) params.set("quietDays", String(quietDays));
-        const sharingCustomer = (tab === "analysis" && analysisPage === "customer") || detail?.kind === "customer";
+        const sharingCustomer = detail?.kind === "customer";
         if (sharingCustomer && (detail?.row?.customerId || focusId)) params.set("customer", detail?.row?.customerId || focusId);
         const next = `${window.location.pathname}?${params.toString()}`;
         if (`${window.location.pathname}${window.location.search}` !== next) {
@@ -532,11 +496,11 @@ export default function CustomerMonitoringPage() {
             branches: payload.branchTotals || [],
             year,
             asOf: payload.window?.endDate || "",
-            coverage: payload.coverage || [],
+            coverage: (selected.length || selectedClasses.length || selectedTypes.length) ? null : (payload.coverage || []),
             monthKeys: selectedMonths,
             quietDays,
         }, machineSalesReady ? machines : null);
-    }, [payload, machines, machineSalesReady, year, selectedMonths, quietDays]);
+    }, [payload, machines, machineSalesReady, year, selectedMonths, selected, selectedClasses, selectedTypes, quietDays]);
 
     const monthChoices = MONTHS.map((label, index) => ({ id: String(index + 1).padStart(2, "0"), label }));
     const monthLabel = selectionLabelFor(
@@ -597,7 +561,7 @@ export default function CustomerMonitoringPage() {
             averageOrder: orderCount ? orderTotal / orderCount : 0,
         };
     }, [shownCustomers]);
-    const wantCustomerGap = tab === "analysis" || detail?.kind === "customer";
+    const wantCustomerGap = detail?.kind === "customer";
     const supplySummary = useMemo(() => {
         if (!linesReady || !suppliesReady) return null;
         return summarizeSupplies({ coverage: machines, purchases: scopedSupplies });
@@ -608,16 +572,12 @@ export default function CustomerMonitoringPage() {
     }, [wantCustomerGap, linesReady, suppliesReady, shownCustomers, machines, scopedSupplies]);
 
     useEffect(() => {
-        if (!ready) return;
+        if (!ready || !focusId) return;
         const match = customers.find((row) => String(row.customerId).toLowerCase() === String(focusId).toLowerCase());
-        if (match) {
-            if (match.customerId !== focusId) setFocusId(match.customerId);
-            return;
-        }
-        setFocusId(customers[0]?.customerId || "");
+        if (match && match.customerId !== focusId) setFocusId(match.customerId);
     }, [ready, customers, focusId]);
 
-    const profileWanted = tab === "analysis" || detail?.kind === "customer";
+    const profileWanted = detail?.kind === "customer";
 
     useEffect(() => {
         if (!ready || !focusId || !profileWanted) return undefined;
@@ -686,21 +646,9 @@ export default function CustomerMonitoringPage() {
                         ? `No ${recordSource === "SO" ? "completed sales orders" : "Customer Product Report rows"} are saved for ${year}.`
                         : (error || `Could not load the Customer Product Report for ${year}.`);
 
-    const focusIndex = shownCustomers.findIndex((row) => row.customerId === focusId);
-    const focusLoaded = profilePayload?.customer?.customerId === focusId ? profilePayload : null;
-
-    function stepCustomer(delta) {
-        const next = shownCustomers[focusIndex + delta];
-        if (!next?.customerId) return;
-        setFocusId(next.customerId);
-        setProfileQuery("");
-        setQuery("");
-    }
-
     function chooseTab(next, options = {}) {
         setTab(next);
         setPage(1);
-        if (next === "analysis") setProfileQuery(query);
         if (options.scroll) {
             requestAnimationFrame(() => {
                 document.getElementById("cm-work")?.scrollIntoView({ block: "start", behavior: "smooth" });
@@ -728,15 +676,23 @@ export default function CustomerMonitoringPage() {
 
     async function syncYear() {
         const lastMonth = year === now.getFullYear() ? now.getMonth() + 1 : 12;
+        const savedMonths = new Set((payload?.coverage || []).map((row) => Number(String(row.month).slice(-2))));
+        const months = [];
+        for (let month = lastMonth; month >= 1; month -= 1) {
+            if (month === lastMonth || !savedMonths.has(month)) months.push(month);
+        }
         setSyncing(true);
         setError("");
+        const notes = [];
         try {
-            for (let month = lastMonth; month >= 1; month -= 1) {
+            for (const month of months) {
                 setSyncLabel(MONTHS[month - 1]);
                 const res = await fetchWithAuth(`/api/customer-monitoring/sync?year=${year}&month=${month}`, { method: "POST" });
                 const data = await res.json().catch(() => ({}));
-                if (!res.ok) throw new Error(data.message || `Could not sync ${MONTHS[month - 1]}.`);
+                if (!res.ok) notes.push(data.message || `Could not sync ${MONTHS[month - 1]}.`);
+                else if (data.warning) notes.push(data.warning);
             }
+            if (notes.length) setError(notes[0]);
         } catch (err) {
             setError(err.message || "Could not sync this year.");
         } finally {
@@ -754,14 +710,8 @@ export default function CustomerMonitoringPage() {
         const knownName = names[row.customerId]?.customerName || row.customerName || "";
         if (isOwnBranchCustomer({ customerId: row.customerId, customerName: knownName })) return;
         setFocusId(row.customerId);
-        setProfileQuery("");
         setProfileError("");
-        if (tab === "analysis") {
-            setAnalysisPage("customer");
-            setQuery("");
-            setDetail(null);
-            return;
-        }
+        if (tab === "analysis") setQuery("");
         setDetail({ kind: "customer", row });
         setDetailError("");
     }
@@ -787,9 +737,25 @@ export default function CustomerMonitoringPage() {
         return format(value);
     }
 
-    const openCustomerId = detail?.kind === "customer" ? detail.row.customerId : "";
-    const openCustomerData = openCustomerId && profilePayload?.customer?.customerId === openCustomerId ? profilePayload : null;
-    const openCustomerProfile = profile?.customerId === openCustomerId ? profile : null;
+    const summaryRow = detail?.kind === "customer"
+        ? (customers.find((row) => row.customerId === detail.row.customerId) || detail.row)
+        : null;
+    const summaryProfile = profile?.customerId && profile.customerId === summaryRow?.customerId ? profile : null;
+    function customerHref(row) {
+        const params = new URLSearchParams();
+        params.set("year", String(year));
+        if (selected.length) params.set("branch", selected.join(","));
+        if (selectedMonths.length) params.set("months", selectedMonths.join(","));
+        if (selectedClasses.length) params.set("itemClass", selectedClasses.join(","));
+        if (selectedTypes.length) params.set("orderType", selectedTypes.join(","));
+        if (quietDays !== 45) params.set("quietDays", String(quietDays));
+        const rank = shownCustomers.findIndex((item) => item.customerId === row.customerId) + 1;
+        if (rank > 0) params.set("rank", String(rank));
+        params.set("bookCustomers", String(outsideBook.customers || 0));
+        params.set("bookTotal", String(Math.round((outsideBook.orderTotal || 0) * 100) / 100));
+        params.set("bookAverage", String(Math.round((outsideBook.averageOrder || 0) * 100) / 100));
+        return `/customer-monitoring/customers/${encodeURIComponent(row.customerId)}?${params.toString()}`;
+    }
     const extraFilterCount = [monthActivity, branchSpan, equipment, accountStatus].filter(Boolean).length;
     const searchPlaceholder = tab === "orders"
         ? "Search invoice, customer, or product"
@@ -822,7 +788,6 @@ export default function CustomerMonitoringPage() {
                                     const value = event.target.value;
                                     setQuery(value);
                                     setPage(1);
-                                    if (tab === "analysis") setProfileQuery(value);
                                 }}
                             />
                         </label>
@@ -866,6 +831,8 @@ export default function CustomerMonitoringPage() {
                             <span>Year</span>
                         <SelectionMenu
                             label={String(year)}
+                            title="Year"
+                            hint="Every total on this page uses this year."
                             open={yearOpen}
                             hideActions
                             onToggle={() => {
@@ -908,6 +875,8 @@ export default function CustomerMonitoringPage() {
                             <span>Branch</span>
                         <SelectionMenu
                             label={selectionLabel}
+                            title="Branch"
+                            hint="Clear this to include every branch."
                             open={menuOpen}
                             query={branchQuery}
                             onQuery={setBranchQuery}
@@ -938,6 +907,8 @@ export default function CustomerMonitoringPage() {
                             <span>Month</span>
                         <SelectionMenu
                             label={monthLabel}
+                            title="Month"
+                            hint="A dim dot means that month is not saved, so its sales stay out of the totals."
                             open={monthOpen}
                             query={monthQuery}
                             onQuery={setMonthQuery}
@@ -980,6 +951,8 @@ export default function CustomerMonitoringPage() {
                             <span>Item class</span>
                         <SelectionMenu
                             label={classLabel}
+                            title="Item class"
+                            hint="Clear this to include every item class."
                             open={classOpen}
                             query={classQuery}
                             onQuery={setClassQuery}
@@ -1010,6 +983,8 @@ export default function CustomerMonitoringPage() {
                             <span>Document</span>
                         <SelectionMenu
                             label={typeLabel}
+                            title="Document"
+                            hint="Sales orders and credit memos. Clear this to include both."
                             open={typeOpen}
                             query={typeQuery}
                             onQuery={setTypeQuery}
@@ -1048,7 +1023,6 @@ export default function CustomerMonitoringPage() {
                                     setSegment("all");
                                     setAccountStatus("");
                                     setQuery("");
-                                    setProfileQuery("");
                                     setQuietDays(45);
                                     setMachineMode("machines");
                                     setMachineFamily("");
@@ -1074,8 +1048,8 @@ export default function CustomerMonitoringPage() {
                     <ol>
                         <li><strong>Year, branch, month, item class, and document</strong> stay at the top and change every total. Clear filters puts the whole saved year back.</li>
                         <li><strong>Summary</strong> is the card view. Customers, Orders, and Machines are the lists. A total on the line under the filters opens that list.</li>
-                        <li><strong>Analysis</strong> is one page at a time: overview, rankings, one customer, months, machines, or supplies. Open a row for the detail.</li>
-                        <li><strong>Sync</strong> checks the Customer Product Report one month at a time and saves a month only when it has new rows.</li>
+                        <li><strong>Analysis</strong> is one page at a time: overview, rankings, months, machines, or supplies. Open a customer for a short summary, then open the full page for every order and line.</li>
+                        <li><strong>Sync</strong> fills months that are not saved, and refreshes the current month. A saved month from earlier in the year is left as it is.</li>
                     </ol>
                 </details>
 
@@ -1214,41 +1188,65 @@ export default function CustomerMonitoringPage() {
                 </div>
                 )}
 
-                {tab === "customers" || (tab === "analysis" && (analysisPage === "overview" || analysisPage === "rankings" || analysisPage === "customer")) ? (
+                {tab === "customers" || (tab === "analysis" && (analysisPage === "overview" || analysisPage === "rankings")) ? (
                 <div className="cm-filter-board is-single" aria-label="List filters">
                     {tab === "customers" ? (
                     <section>
                         <div className="cm-filter-row">
                             <div className="cm-filter">
                                 <span>Customers</span>
-                                <select
-                                    value={segment}
-                                    aria-label="Customer group"
-                                    onChange={(event) => {
-                                        setSegment(event.target.value);
-                                        setPage(1);
-                                        chooseTab("customers", { scroll: tab !== "customers" });
-                                    }}
+                                <PickerModal
+                                    value={{ all: "All customers", followup: "Follow-up", stopped: "Stopped returning", repeat: "Repeat buyers", once: "One-time" }[segment] || "All customers"}
+                                    title="Customers"
+                                    hint="This narrows the customer list. It does not change the summary totals."
+                                    multiple={false}
                                 >
-                                    <option value="all">All customers</option>
-                                    <option value="followup">Follow-up</option>
-                                    <option value="stopped">Stopped returning</option>
-                                    <option value="repeat">Repeat buyers</option>
-                                    <option value="once">One-time</option>
-                                </select>
+                                    {(close) => ["all", "followup", "stopped", "repeat", "once"].map((id) => {
+                                        const label = { all: "All customers", followup: "Follow-up", stopped: "Stopped returning", repeat: "Repeat buyers", once: "One-time" }[id];
+                                        return (
+                                            <button
+                                                key={id}
+                                                type="button"
+                                                role="option"
+                                                aria-selected={segment === id}
+                                                className={segment === id ? "is-current" : ""}
+                                                onClick={() => {
+                                                    setSegment(id);
+                                                    setPage(1);
+                                                    chooseTab("customers", { scroll: tab !== "customers" });
+                                                    close();
+                                                }}
+                                            >
+                                                <span>{label}</span>
+                                            </button>
+                                        );
+                                    })}
+                                </PickerModal>
                             </div>
                             <div className="cm-filter">
                                 <span>Follow-up after</span>
-                                <select
-                                    value={quietDays}
-                                    aria-label="Follow-up after"
-                                    onChange={(event) => setQuietDays(Number(event.target.value) || 45)}
+                                <PickerModal
+                                    value={`${quietDays} days`}
+                                    title="Follow-up after"
+                                    hint="A customer with no completed order in this many days is on the follow-up list."
+                                    multiple={false}
                                 >
-                                    <option value={30}>30 days</option>
-                                    <option value={45}>45 days</option>
-                                    <option value={60}>60 days</option>
-                                    <option value={90}>90 days</option>
-                                </select>
+                                    {(close) => [30, 45, 60, 90].map((days) => (
+                                        <button
+                                            key={days}
+                                            type="button"
+                                            role="option"
+                                            aria-selected={quietDays === days}
+                                            className={quietDays === days ? "is-current" : ""}
+                                            onClick={() => {
+                                                setQuietDays(days);
+                                                close();
+                                            }}
+                                        >
+                                            <span>{days} days</span>
+                                        </button>
+                                    ))}
+                                </PickerModal>
                             </div>
                             <div className="cm-filter cm-filter-action">
                                 <span>More</span>
@@ -1264,16 +1262,28 @@ export default function CustomerMonitoringPage() {
                         <div className="cm-filter-row">
                             <div className="cm-filter">
                                 <span>Follow-up after</span>
-                                <select
-                                    value={quietDays}
-                                    aria-label="Follow-up after"
-                                    onChange={(event) => setQuietDays(Number(event.target.value) || 45)}
+                                <PickerModal
+                                    value={`${quietDays} days`}
+                                    title="Follow-up after"
+                                    hint="Quiet customers are anyone with no completed order in this many days."
+                                    multiple={false}
                                 >
-                                    <option value={30}>30 days</option>
-                                    <option value={45}>45 days</option>
-                                    <option value={60}>60 days</option>
-                                    <option value={90}>90 days</option>
-                                </select>
+                                    {(close) => [30, 45, 60, 90].map((days) => (
+                                        <button
+                                            key={days}
+                                            type="button"
+                                            role="option"
+                                            aria-selected={quietDays === days}
+                                            className={quietDays === days ? "is-current" : ""}
+                                            onClick={() => {
+                                                setQuietDays(days);
+                                                close();
+                                            }}
+                                        >
+                                            <span>{days} days</span>
+                                        </button>
+                                    ))}
+                                </PickerModal>
                             </div>
                         </div>
                     </section>
@@ -1346,31 +1356,6 @@ export default function CustomerMonitoringPage() {
                                     setMenuOpen(false);
                                 }}
                             />
-                        ) : null}
-                        {analysisPage === "customer" ? (
-                        <article className="cm-panel cm-profile-pick cm-jump-target" id="cm-customer">
-                            <header>
-                                <h3>{profile?.customerName || "One customer"}</h3>
-                                <p>Saved orders, the account record, and item lines where those lines were saved. Search at the top switches the customer. It does not change the totals.</p>
-                            </header>
-                            <div className="cm-profile-nav">
-                                <button type="button" onClick={() => stepCustomer(-1)} disabled={focusIndex <= 0}>Previous</button>
-                                <span>{focusIndex >= 0 ? `${focusIndex + 1} of ${fmtQty(shownCustomers.length)}` : "—"} · largest sales first</span>
-                                <button type="button" onClick={() => stepCustomer(1)} disabled={focusIndex < 0 || focusIndex >= shownCustomers.length - 1}>Next</button>
-                            </div>
-                            <CustomerProfile
-                                profile={profile}
-                                loading={Boolean(focusId) && profileLoading && !profile}
-                                error={profileError}
-                                orders={focusLoaded ? (focusLoaded.orders || []) : null}
-                                orderCount={focusLoaded?.orderCount || 0}
-                                onOpenOrder={openOrder}
-                                fmtMoney={fmtMoney}
-                                fmtQty={fmtQty}
-                                fmtDate={fmtDate}
-                                branchName={showBranch}
-                            />
-                        </article>
                         ) : null}
                         {analysisPage === "months" ? (
                         <AnalysisBoard
@@ -1479,7 +1464,7 @@ export default function CustomerMonitoringPage() {
                                             ? "Customers with two or more completed orders."
                                             : segment === "once"
                                                 ? "Customers with one completed order in this selection."
-                                                : "Open a row for that customer's orders."}
+                                                : "Open a row for a short summary. Full details are on that customer's page."}
                             </p>
                         </div>
                         <div className="db-table-wrap">
@@ -1653,38 +1638,84 @@ export default function CustomerMonitoringPage() {
                                 {latestMonthLabel ? (
                                     <div className="cm-filter">
                                         <span>In {latestMonthLabel}</span>
-                                        <select value={monthActivity} aria-label={`Orders in ${latestMonthLabel}`} onChange={(event) => { setMonthActivity(event.target.value); setPage(1); }}>
-                                            <option value="">Any last order</option>
-                                            <option value="bought">Last order in {latestMonthLabel}</option>
-                                            <option value="quiet">No order in {latestMonthLabel}</option>
-                                        </select>
+                                        <PickerModal
+                                            value={monthActivity === "bought" ? `Last order in ${latestMonthLabel}` : monthActivity === "quiet" ? `No order in ${latestMonthLabel}` : "Any last order"}
+                                            title={`In ${latestMonthLabel}`}
+                                            hint="Uses the last order date on each customer."
+                                            multiple={false}
+                                        >
+                                            {(close) => [
+                                                ["", "Any last order"],
+                                                ["bought", `Last order in ${latestMonthLabel}`],
+                                                ["quiet", `No order in ${latestMonthLabel}`],
+                                            ].map(([id, label]) => (
+                                                <button key={id || "any"} type="button" role="option" aria-selected={monthActivity === id} className={monthActivity === id ? "is-current" : ""} onClick={() => { setMonthActivity(id); setPage(1); close(); }}>
+                                                    <span>{label}</span>
+                                                </button>
+                                            ))}
+                                        </PickerModal>
                                     </div>
                                 ) : null}
                                 <div className="cm-filter">
                                     <span>Branch series</span>
-                                    <select value={branchSpan} aria-label="How many branch series" onChange={(event) => { setBranchSpan(event.target.value); setPage(1); }}>
-                                        <option value="">Any number of series</option>
-                                        <option value="one">One branch series</option>
-                                        <option value="many">More than one series</option>
-                                    </select>
+                                    <PickerModal
+                                        value={branchSpan === "one" ? "One branch series" : branchSpan === "many" ? "More than one series" : "Any number of series"}
+                                        title="Branch series"
+                                        hint="A series is the letter prefix on the order number."
+                                        multiple={false}
+                                    >
+                                        {(close) => [
+                                            ["", "Any number of series"],
+                                            ["one", "One branch series"],
+                                            ["many", "More than one series"],
+                                        ].map(([id, label]) => (
+                                            <button key={id || "any"} type="button" role="option" aria-selected={branchSpan === id} className={branchSpan === id ? "is-current" : ""} onClick={() => { setBranchSpan(id); setPage(1); close(); }}>
+                                                <span>{label}</span>
+                                            </button>
+                                        ))}
+                                    </PickerModal>
                                 </div>
                                 <div className="cm-filter">
                                     <span>Equipment</span>
-                                    <select value={equipment} aria-label="Machine purchase" onChange={(event) => { setEquipment(event.target.value); setPage(1); }}>
-                                        <option value="">Machines or supplies</option>
-                                        <option value="machine">Bought a machine</option>
-                                        <option value="none">No machine on the saved lines</option>
-                                    </select>
+                                    <PickerModal
+                                        value={equipment === "machine" ? "Bought a machine" : equipment === "none" ? "No machine on the saved lines" : "Machines or supplies"}
+                                        title="Equipment"
+                                        hint="Machine means a catalog machine shows up on the saved lines."
+                                        multiple={false}
+                                    >
+                                        {(close) => [
+                                            ["", "Machines or supplies"],
+                                            ["machine", "Bought a machine"],
+                                            ["none", "No machine on the saved lines"],
+                                        ].map(([id, label]) => (
+                                            <button key={id || "any"} type="button" role="option" aria-selected={equipment === id} className={equipment === id ? "is-current" : ""} onClick={() => { setEquipment(id); setPage(1); close(); }}>
+                                                <span>{label}</span>
+                                            </button>
+                                        ))}
+                                    </PickerModal>
                                 </div>
                                 {accountStatuses.length > 1 ? (
                                     <div className="cm-filter">
                                         <span>Status</span>
-                                        <select value={accountStatus} aria-label="Account status" onChange={(event) => { setAccountStatus(event.target.value); setPage(1); }}>
-                                            <option value="">All statuses</option>
-                                            {accountStatuses.map((status) => (
-                                                <option key={status} value={status}>{status}</option>
-                                            ))}
-                                        </select>
+                                        <PickerModal
+                                            value={accountStatus || "All statuses"}
+                                            title="Status"
+                                            hint="Taken from the customer record saved with this year."
+                                            multiple={false}
+                                        >
+                                            {(close) => (
+                                                <>
+                                                    <button type="button" role="option" aria-selected={!accountStatus} className={!accountStatus ? "is-current" : ""} onClick={() => { setAccountStatus(""); setPage(1); close(); }}>
+                                                        <span>All statuses</span>
+                                                    </button>
+                                                    {accountStatuses.map((status) => (
+                                                        <button key={status} type="button" role="option" aria-selected={accountStatus === status} className={accountStatus === status ? "is-current" : ""} onClick={() => { setAccountStatus(status); setPage(1); close(); }}>
+                                                            <span>{status}</span>
+                                                        </button>
+                                                    ))}
+                                                </>
+                                            )}
+                                        </PickerModal>
                                     </div>
                                 ) : null}
                             </div>
@@ -1697,7 +1728,7 @@ export default function CustomerMonitoringPage() {
 
                 {detail ? (
                     <div className="cm-modal-root" onClick={() => setDetail(null)}>
-                    <div className="cm-modal" role="dialog" aria-modal="true" aria-label="Record detail" onClick={(event) => event.stopPropagation()}>
+                    <div className={`cm-modal${detail.kind === "customer" ? " cm-summary-modal" : ""}`} role="dialog" aria-modal="true" aria-label={detail.kind === "customer" ? "Customer summary" : "Invoice"} onClick={(event) => event.stopPropagation()}>
                         <header>
                             <div>
                                 <strong>{detail.kind === "order" ? detail.row.orderNbr : (detail.row.customerName || detail.row.customerId)}</strong>
@@ -1707,20 +1738,46 @@ export default function CustomerMonitoringPage() {
                         </header>
                         {detailLoading ? <p className="cm-note">Loading…</p> : null}
                         {detailError ? <p className="cm-error">{detailError}</p> : null}
-                        {detail.kind === "customer" ? (
-                            <div className="cm-detail-body">
-                                <CustomerProfile
-                                    profile={openCustomerProfile}
-                                    loading={profileLoading && !openCustomerData}
-                                    error={!openCustomerData ? profileError : ""}
-                                    orders={openCustomerData ? (openCustomerData.orders || []) : null}
-                                    orderCount={openCustomerData?.orderCount || 0}
-                                    onOpenOrder={openOrder}
-                                    fmtMoney={fmtMoney}
-                                    fmtQty={fmtQty}
-                                    fmtDate={fmtDate}
-                                    branchName={showBranch}
-                                />
+                        {detail.kind === "customer" && summaryRow ? (
+                            <div className="cm-detail-body cm-summary">
+                                <dl className="cm-facts">
+                                    <div><dt>Sales</dt><dd>{fmtMoney(summaryRow.orderTotal)}</dd></div>
+                                    <div><dt>Orders</dt><dd>{fmtQty(summaryRow.orders)}</dd></div>
+                                    <div><dt>Last order</dt><dd>{fmtDate(summaryRow.lastOrderDate)}</dd></div>
+                                    <div><dt>Days since</dt><dd>{summaryRow.daysSinceLastOrder ?? "—"}</dd></div>
+                                    <div><dt>Branches</dt><dd>{(summaryRow.branches || []).map(showBranch).join(", ") || "—"}</dd></div>
+                                    <div><dt>Documents</dt><dd>{(summaryRow.orderTypes || []).map(orderTypeLabel).join(", ") || "—"}</dd></div>
+                                </dl>
+                                <p className="cm-summary-lead">
+                                    {summaryProfile?.paragraphs?.[0]
+                                        || (profileLoading ? "Reading this customer's invoices…" : profileError || "Open the full page for every order, month, and item line.")}
+                                </p>
+                                <div className="cm-person-tags">
+                                    <em className={`cm-badge ${Number(summaryRow.orders) >= 2 ? "is-repeat" : "is-once"}`}>{Number(summaryRow.orders) >= 2 ? "Repeat" : "One-time"}</em>
+                                    {customerIsQuiet(summaryRow, quietDays) ? <em className="cm-badge">Follow-up</em> : null}
+                                    {machineSalesReady ? (
+                                        <em className={`cm-badge ${machineBuyerIds.has(summaryRow.customerId) ? "is-machine" : "is-supply"}`}>
+                                            {machineBuyerIds.has(summaryRow.customerId) ? "Machine" : "Supplies only"}
+                                        </em>
+                                    ) : null}
+                                </div>
+                                {summaryProfile?.lines?.length ? (
+                                    <ul className="cm-line-list">
+                                        {summaryProfile.lines.slice(0, 3).map((line, index) => (
+                                            <li key={`${line.inventoryId}-${index}`}>
+                                                <div>
+                                                    <strong>{line.description || line.inventoryId || "Item"}</strong>
+                                                    <span>{line.itemClass || line.inventoryId || "—"}{line.isMachine ? " · Machine" : ""}</span>
+                                                </div>
+                                                <b>{fmtMoney(line.amount)}</b>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                ) : null}
+                                <div className="cm-summary-actions">
+                                    <Link className="cm-go" href={customerHref(summaryRow)}>Open full details</Link>
+                                    <button type="button" className="cm-export" onClick={() => setDetail(null)}>Close</button>
+                                </div>
                             </div>
                         ) : null}
                         {detail.kind === "order" && detail.order ? (

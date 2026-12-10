@@ -5,7 +5,7 @@ import { withAcumaticaCredential } from "@/lib/acumatica-system-auth";
 import { getSessionFromRequest } from "@/lib/session-store";
 import { getRequestBranchAccess, hasNoBranchAccess } from "@/lib/branch-access";
 import { customerMonitoringYears } from "@/lib/customer-monitoring";
-import { productMonthFingerprint } from "@/lib/customer-product-report";
+import { productMonthFingerprint, reportDateSlices } from "@/lib/customer-product-report";
 import { clearCustomerMonitoringYear } from "@/lib/customer-monitoring-cache";
 
 export const dynamic = "force-dynamic";
@@ -39,17 +39,35 @@ export async function POST(request) {
         const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
         const startDate = `${monthKey}-01`;
         const endDate = `${monthKey}-${String(lastDay).padStart(2, "0")}`;
-        clearCustomerMonitoringYear(year);
         const userCredential = getSessionFromRequest(request);
-        const report = await withAcumaticaCredential(
-            userCredential,
-            (cookie) => AcumaticaService.fetchCustomerProductReport({ cookie, startDate, endDate }),
-            { label: "CustomerProductReport" }
-        );
-        const lines = report?.lines || [];
-        const fingerprint = productMonthFingerprint(lines);
+        const lines = [];
+        const failed = [];
+        for (const [from, to] of reportDateSlices(startDate, endDate, 7)) {
+            try {
+                const report = await withAcumaticaCredential(
+                    userCredential,
+                    (cookie) => AcumaticaService.fetchCustomerProductReport({ cookie, startDate: from, endDate: to }),
+                    { label: "CustomerProductReport" }
+                );
+                lines.push(...(report?.lines || []));
+            } catch (err) {
+                failed.push(`${from} to ${to}: ${err.message || "Could not download this part."}`);
+            }
+        }
         const previous = await MySqlService.getCustomerProductMonthMark(year, month);
         const previousLines = Number(previous?.lineCount) || 0;
+        if (!lines.length && failed.length) {
+            const err = new Error(failed[0]);
+            err.status = 502;
+            throw err;
+        }
+        if (failed.length && previousLines > 0) {
+            return NextResponse.json({
+                message: `Left ${monthKey} in place. ${failed[0]}`,
+            }, { status: 502, ...NO_STORE });
+        }
+        const fingerprint = productMonthFingerprint(lines);
+        const warning = failed.length ? `Saved the days that came back. ${failed[0]}` : "";
         if (lines.length === 0 && previousLines > 0) {
             await MySqlService.touchCustomerProductMonth(year, month);
             clearCustomerMonitoringYear(year);
@@ -59,10 +77,11 @@ export async function POST(request) {
                 lines: previousLines,
                 orders: Number(previous?.invoiceCount) || 0,
                 message: "The Customer Product Report returned no rows, so the saved month was left in place.",
+                warning,
                 syncedAt: new Date().toISOString(),
             }, NO_STORE);
         }
-        if (previous && previous.fingerprint === fingerprint) {
+        if (!failed.length && previous && previous.fingerprint === fingerprint) {
             await MySqlService.touchCustomerProductMonth(year, month);
             clearCustomerMonitoringYear(year);
             return NextResponse.json({
@@ -93,6 +112,7 @@ export async function POST(request) {
             previousLines,
             orders: invoices.size,
             names: 0,
+            warning,
             syncedAt: saved.syncedAt,
         }, NO_STORE);
     } catch (err) {
