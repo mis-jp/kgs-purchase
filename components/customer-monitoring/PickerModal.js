@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 export default function PickerModal({
     value,
@@ -34,6 +35,8 @@ export default function PickerModal({
     useEffect(() => {
         if (!open) return undefined;
         const frame = requestAnimationFrame(() => searchRef.current?.focus());
+        const previousOverflow = document.body.style.overflow;
+        document.body.style.overflow = "hidden";
         function onKey(event) {
             if (event.key !== "Escape") return;
             event.stopPropagation();
@@ -43,27 +46,14 @@ export default function PickerModal({
         document.addEventListener("keydown", onKey);
         return () => {
             cancelAnimationFrame(frame);
+            document.body.style.overflow = previousOverflow;
             document.removeEventListener("keydown", onKey);
         };
     }, [open, controlled]);
 
     const close = () => setOpen(false);
 
-    return (
-        <div className={`cm-picker${open ? " is-open" : ""}`}>
-            <button
-                type="button"
-                className={`cm-branch-btn${open ? " is-open" : ""}`}
-                aria-expanded={open}
-                aria-haspopup="dialog"
-                onClick={() => setOpen(!open)}
-            >
-                <span className="cm-branch-label">{value}</span>
-                <svg className="cm-chevron" viewBox="0 0 20 20" aria-hidden="true">
-                    <path d="M5.5 7.75L10 12.25 14.5 7.75" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-            </button>
-            {open ? (
+    const dialog = open ? (
                 <div className="cm-modal-root cm-picker-root" onClick={close}>
                     <div
                         className="cm-modal cm-picker-modal"
@@ -111,7 +101,23 @@ export default function PickerModal({
                         ) : null}
                     </div>
                 </div>
-            ) : null}
+    ) : null;
+
+    return (
+        <div className={`cm-picker${open ? " is-open" : ""}`}>
+            <button
+                type="button"
+                className={`cm-branch-btn${open ? " is-open" : ""}`}
+                aria-expanded={open}
+                aria-haspopup="dialog"
+                onClick={() => setOpen(!open)}
+            >
+                <span className="cm-branch-label">{value}</span>
+                <svg className="cm-chevron" viewBox="0 0 20 20" aria-hidden="true">
+                    <path d="M5.5 7.75L10 12.25 14.5 7.75" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+            </button>
+            {dialog && typeof document !== "undefined" ? createPortal(dialog, document.body) : null}
         </div>
     );
 }
