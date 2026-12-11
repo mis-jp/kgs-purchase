@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { MySqlService } from "@/services/mysql";
-import { QUIET_AFTER_DAYS, customerMonitoringYears, isOwnBranchCustomer, monthsWithCoverage, orderTypeKind, shapeDiscount, shapeSalespeople, splitDocuments, yearEndDate, buildCustomerMonitoring } from "@/lib/customer-monitoring";
+import { QUIET_AFTER_DAYS, comparisonYears, customerMonitoringYears, isOwnBranchCustomer, monthsWithCoverage, orderTypeKind, shapeDiscount, shapePeople, shapePeopleClients, shapePeopleCoverage, shapeSalespeople, splitDocuments, yearEndDate, buildCustomerMonitoring } from "@/lib/customer-monitoring";
 import { buildMachineCoverage } from "@/lib/machines";
 import { getRequestBranchAccess, hasNoBranchAccess, normalizeBranchId } from "@/lib/branch-access";
 import { publicFilters, readMonitoringFilters } from "@/lib/mobile-monitoring";
@@ -132,6 +132,7 @@ async function loadProductReportYear({ year, now, searchParams, filters, access 
         modeInvalid: filters.modeInvalid,
         options: {
             years: customerMonitoringYears(now),
+            comparisonYears: comparisonYears(year, now),
             branches,
             months,
             families: machines.families,
@@ -164,15 +165,21 @@ async function loadProductReportYear({ year, now, searchParams, filters, access 
         },
         machines,
         salespeople: shapeSalespeople(board.salespeople),
+        creators: shapePeople(board.creators, "createdBy"),
+        salespersonClients: shapePeopleClients(board.salespersonClients),
+        creatorClients: shapePeopleClients(board.creatorClients),
+        peopleCoverage: shapePeopleCoverage(board.peopleCoverage),
         discount: shapeDiscount(board.discount),
         documents: splitDocuments(board.documents || []),
-        compare: await loadCompare(year, filters, access, now),
+        compare: await loadCompare(year, filters, access, now, searchParams.get("against")),
     };
 }
 
-async function loadCompare(year, filters, access, now) {
-    const priorYear = year - 1;
-    if (!customerMonitoringYears(now).includes(priorYear)) return null;
+async function loadCompare(year, filters, access, now, against) {
+    const earlier = comparisonYears(year, now);
+    const requested = Number(against);
+    const priorYear = earlier.includes(requested) ? requested : earlier[0];
+    if (!priorYear) return null;
     try {
         const prior = await MySqlService.getCustomerMonitoringMonthRollup({
             year: priorYear,
@@ -189,6 +196,7 @@ async function loadCompare(year, filters, access, now) {
             orderTotal: months.reduce((sum, row) => sum + row.orderTotal, 0),
             months,
             classesApplied: !(filters.itemClass || []).length || prior.source === "CM",
+            comparisonYears: earlier,
         };
     } catch (err) {
         console.warn("[Mobile monitoring] prior year", err.message);
@@ -222,7 +230,7 @@ export async function loadMobileYear(request) {
             names: {},
             filters: publicFilters(filters),
             modeInvalid: filters.modeInvalid,
-            options: { years: customerMonitoringYears(now), branches: [], months: [], families: [], itemClasses: [], orderTypes: [] },
+            options: { years: customerMonitoringYears(now), comparisonYears: comparisonYears(year, now), branches: [], months: [], families: [], itemClasses: [], orderTypes: [] },
             recordSource: "",
             report: buildCustomerMonitoring([], {}, yearEndDate(year, now), { year, branchIds: filters.branch }),
             machines: buildMachineCoverage([], [], { branchIds: filters.branch }),
@@ -308,6 +316,7 @@ export async function loadMobileYear(request) {
         modeInvalid: filters.modeInvalid,
         options: {
             years: customerMonitoringYears(now),
+            comparisonYears: comparisonYears(year, now),
             branches: optionsReport.branches,
             months: optionsReport.months,
             families: machines.families,
@@ -329,9 +338,13 @@ export async function loadMobileYear(request) {
         },
         machines,
         salespeople: [],
+        creators: [],
+        salespersonClients: [],
+        creatorClients: [],
+        peopleCoverage: null,
         discount: shapeDiscount(null),
         documents: splitDocuments(report.orderTypes || []),
-        compare: await loadCompare(year, filters, access, now),
+        compare: await loadCompare(year, filters, access, now, searchParams.get("against")),
         recordSource: "SO",
     };
 }

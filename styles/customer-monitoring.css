@@ -145,7 +145,7 @@
 
 .cm-header-top {
     display: grid;
-    grid-template-columns: minmax(200px, 1fr) minmax(180px, 380px) auto;
+    grid-template-columns: minmax(200px, 1fr) minmax(180px, 380px);
     align-items: center;
     gap: 1rem;
 }
@@ -262,28 +262,6 @@
 
 .cm-search input::placeholder {
     color: var(--text-muted);
-}
-
-.cm-sync {
-    height: 38px;
-    padding: 0 0.95rem;
-    border-radius: 12px;
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    background: var(--bg-surface);
-    color: var(--text-primary);
-    font-size: 0.84rem;
-    font-weight: 600;
-    cursor: pointer;
-    white-space: nowrap;
-}
-
-.cm-sync:hover:not(:disabled) {
-    border-color: var(--border-dark);
-}
-
-.cm-sync:disabled {
-    opacity: 0.55;
-    cursor: default;
 }
 
 .cm-track {
@@ -727,7 +705,6 @@ button.cm-stat.is-on {
 }
 
 :root[data-theme='light'] .cm-search,
-:root[data-theme='light'] .cm-sync,
 :root[data-theme='light'] .cm-track,
 :root[data-theme='light'] .cm-branch-btn:not(.is-open) {
     border-color: var(--border-light);
@@ -1758,8 +1735,34 @@ button.cm-stat.is-on {
     white-space: nowrap;
 }
 
-.cm-book-list button:hover strong {
+.cm-book-list button:hover strong,
+.cm-book-list button.is-on strong {
     color: var(--accent-primary);
+}
+
+.cm-book-list-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.35rem 1rem;
+    align-items: baseline;
+    padding: 0.55rem 0;
+    border-top: 1px solid var(--border-light);
+}
+
+.cm-book-list-row strong {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.cm-book-list-row span,
+.cm-person-tag {
+    color: var(--text-muted);
+    font-size: 0.8rem;
+}
+
+.cm-person-tag {
+    margin-left: 0.4rem;
+    font-weight: 650;
 }
 
 .cm-rank {
@@ -2669,6 +2672,14 @@ button.cm-metric {
 
 .cm-filter-board .cm-note {
     margin: 0.75rem 0 0;
+}
+
+.cm-year-compare {
+    margin-bottom: 1rem;
+}
+
+.cm-year-compare .cm-jumps {
+    margin-bottom: 0.75rem;
 }
 
 .cm-jumps {

@@ -58,16 +58,25 @@ try {
 }
 
 const env = loadEnv(path.join(process.cwd(), ".env"));
-const years = [2022, 2023, 2024, 2025, 2026];
+const years = [2021, 2022, 2023, 2024, 2025, 2026];
 const requested = process.argv.slice(2);
 const storeDir = path.join(process.cwd(), "data", "customer-product-reports");
-const sources = requested.length
+const sources = (requested.length
     ? requested
     : years.map((year) => {
         const name = `Customer Product Report-${year}-ALLBRANCH.xlsx`;
         const stored = path.join(storeDir, name);
         return fs.existsSync(stored) ? stored : path.join("C:\\Users\\PC\\Downloads", name);
+    })).filter((source) => {
+        if (fs.existsSync(source)) return true;
+        if (requested.length) return true;
+        console.log(`No workbook at ${source}`);
+        return false;
     });
+if (!sources.length) {
+    console.log("No Customer Product Report workbooks found. Saved tables were left as they are.");
+    process.exit(0);
+}
 const xmlPath = path.join(process.cwd(), ".data", "cpr-sheet.xml");
 fs.mkdirSync(storeDir, { recursive: true });
 fs.mkdirSync(path.dirname(xmlPath), { recursive: true });

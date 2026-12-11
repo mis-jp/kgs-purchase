@@ -37,7 +37,7 @@ test("largest customers skip our own branches", () => {
     });
     assert.equal(answer.rows[0].id, "BIG");
     assert.equal(answer.rows.some((row) => row.id === "MAIN00008"), false);
-    assert.match(answer.summary, /branches/);
+    assert.match(answer.summary, /our own companies/);
 });
 
 test("an empty selection does not invent totals", () => {

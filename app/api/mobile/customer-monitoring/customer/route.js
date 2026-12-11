@@ -19,6 +19,7 @@ export async function GET(request) {
         const held = (loaded.machines.customers || []).find((item) => item.customerId === customerId);
         let orders = (loaded.report.orders || []).filter((order) => order.customerId === customerId).slice(0, 40);
         let salespeople = "";
+        let createdBy = "";
         if (loaded.productReport) {
             const access = await getRequestBranchAccess(request);
             const detail = await MySqlService.getCustomerMonitoringCustomerDetail({
@@ -40,6 +41,7 @@ export async function GET(request) {
                 amount: Number(order.amount) || 0,
             }));
             salespeople = String(detail?.summary?.salespeople || "").trim();
+            createdBy = String(detail?.summary?.createdBy || "").trim();
         }
         return mobileOk({
             year: loaded.year,
@@ -49,6 +51,7 @@ export async function GET(request) {
                 ...customerCard(row),
                 customerStatus: loaded.names[customerId]?.customerStatus || "",
                 salespeople,
+                createdBy,
             },
             machinesBought: (held?.bought || []).slice(0, 40).map((item) => ({
                 inventoryId: item.inventoryId,

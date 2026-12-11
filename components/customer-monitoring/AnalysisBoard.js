@@ -46,13 +46,13 @@ export default function AnalysisBoard({ analysis, months, loadingMachines, fmtMo
                             ? `${fmtQty(customers)} customers placed completed orders in this selection, averaging ${fmtMoney(analysis.averageOrder)}.`
                             : "No completed orders in this selection."}
                         {customers
-                            ? ` ${fmtQty(analysis.repeatCustomers)} ordered more than once and account for ${pct(analysis.repeatShare)} of sales. ${fmtQty(analysis.oneTimeCustomers)} ordered once.`
+                            ? ` ${fmtQty(analysis.repeatCustomers)} ordered more than once and account for ${pct(analysis.repeatShare)} of customer sales. ${fmtQty(analysis.oneTimeCustomers)} ordered once.`
                             : ""}
                     </p>
                     <p>
-                        Our own branches and companies are left out of the largest-customer list
+                        Our own companies are left out of the largest-customer list
                         {analysis.houseCustomers ? ` (${fmtQty(analysis.houseCustomers)} accounts)` : ""}.
-                        {" "}The {fmtQty(analysis.topCustomers.length)} largest outside customers hold {pct(analysis.topShare)} of outside-customer sales.
+                        {" "}The {fmtQty(analysis.topCustomers.length)} largest customers hold {pct(analysis.topShare)} of customer sales.
                         {" "}{fmtQty(analysis.quietCustomers)} customers ({pct(analysis.quietShare)}) have no completed order in the last {quietDays} days of this view.
                     </p>
                 </div>
@@ -98,7 +98,7 @@ export default function AnalysisBoard({ analysis, months, loadingMachines, fmtMo
                 <article className="cm-panel">
                     <header>
                         <h3>Largest customers</h3>
-                        <p>Outside customers only. Our branches and companies are not in this list.</p>
+                        <p>Customers only. Our companies are not in this list.</p>
                     </header>
                     <RankList
                         rows={analysis.topCustomers}
@@ -109,8 +109,8 @@ export default function AnalysisBoard({ analysis, months, loadingMachines, fmtMo
                 </article>
                 <article className="cm-panel">
                     <header>
-                        <h3>Branches</h3>
-                        <p>Letter series on the order number. Amounts are that branch&apos;s portion.</p>
+                        <h3>Selling branches</h3>
+                        <p>The branch on the invoice. Amounts are that branch&apos;s portion of completed sales, including our companies.</p>
                     </header>
                     <RankList
                         rows={analysis.branches}

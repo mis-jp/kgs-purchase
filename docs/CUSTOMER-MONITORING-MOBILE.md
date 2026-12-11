@@ -90,7 +90,7 @@ List routes echo the filters they applied in `data.filters`:
 
 | Field | Contents |
 | --- | --- |
-| `years` | 2022 through the current year |
+| `years` | 2021 through the current year |
 | `branches` | Branch series in the saved year. On a CM year each row can include `branchName`, such as Tacloban for `TAC` |
 | `months` | Twelve `YYYY-MM` slots with `orders`, `orderTotal`, `orderedQty` |
 | `families` | Machine families in the current branch and month |
@@ -99,7 +99,7 @@ List routes echo the filters they applied in `data.filters`:
 
 | Query | Applies to | Behavior |
 | --- | --- | --- |
-| `year` | All reads except one order and AI | Optional. Defaults to the current calendar year. Allowed years are 2022 through the current year. Anything else is `400` `Choose a year from the list.` |
+| `year` | All reads except one order and AI | Optional. Defaults to the current calendar year. Allowed years are 2021 through the current year. Anything else is `400` `Choose a year from the list.` |
 | `branch` | Monitoring, orders, customer, machines, analysis, notifications | Optional comma-separated branch series, such as `TAC,BCD`. `TAC2611729` belongs to `TAC`. A number with no letters belongs to `UNASSIGNED`. Applied after the account's own branch access. Omit it to include every series that account can see. Changes totals, not only the list. |
 | `month` | Same reads as `branch` | Optional `1`–`12` or `YYYY-MM` inside the requested year. A future-looking number such as `13`, or a month from another year, is `400` `Choose a month from 1 to 12.` Changes totals to that month. `options.months` still lists the whole year. |
 | `itemClass` | Same reads as `branch` | Optional comma-separated item-class labels from the report, such as `Eco-Solvent,DTF Ink`. On a CM year this keeps only matching lines, so customer and invoice totals change. On an SO year the class list is empty and the filter does not change sales-order totals. |
@@ -149,10 +149,13 @@ On Sync, `month` is required and is the month to check. It is not the read filte
 | `filters` | The filters object above |
 | `options` | Years, branches, months, families, item classes, and document types |
 | `metrics` | `orders`, `customers`, `orderTotal`, `orderedQty`, `quietCustomers`, `quietDays`, `salesOrders`, `salesTotal`, `creditOrders`, `creditTotal` |
-| `salespeople` | Up to 12 `{ salesperson, orders, customers, orderTotal, discountAmount }`. Empty on a sales-order year |
+| `salespeople` | Every salesperson `{ name, salesperson, orders, customers, orderTotal, discountAmount }`, largest first. Empty on a sales-order year |
+| `creators` | The same shape for the created-by column |
+| `salespersonClients`, `creatorClients` | Clients under each name. A client amount is only that person’s lines |
+| `peopleCoverage` | Named and blank line totals for both columns, plus the invoice-line total. Null on a sales-order year |
 | `discount` | `{ discountAmount, discountedLines, orderTotal }` from `qty * unit price * discount percent / 100`. Zero on a sales-order year |
 | `documents` | The same sales and credit pair as `metrics`, for this filter |
-| `compare` | The previous year with the same branch, month, and document filters: `{ year, orders, orderTotal, months, classesApplied }`. `classesApplied` is false when an item class is selected and that year is still the sales-order file. `null` when that year is before 2022 |
+| `compare` | One earlier year with the same branch, month, and document filters: `{ year, orders, orderTotal, months, classesApplied, comparisonYears }`. `against` chooses the year. Allowed values are 2021 through the year before the one requested. Omit it and the previous year is used. `comparisonYears` lists every earlier year, including 2021. `classesApplied` is false when an item class is selected and that year is still the sales-order file. `null` when the requested year is 2021 |
 | `branches` | `{ branchId, branchName, orders, customers, orderTotal, orderedQty }` sorted by amount. `branchName` is set on a CM year |
 | `months` | Twelve slots `{ month: "YYYY-MM", orders, orderTotal, orderedQty, saved }`. `saved` is false when that month has no coverage row. A zero with `saved: false` is a missing month, not a quiet month |
 | `coverage` | Saved months only: `{ month, orders, syncedAt }` |
@@ -298,9 +301,9 @@ The phone uses the routes above. The web screen splits the same saved year into 
 | Analysis, Supplies | Not a separate route. The web computes the gap in the browser from machine lines and supply purchases. The phone analysis field `suppliesOnly` is the count of clients who bought no machine. |
 | Customer or order popout | `GET /api/mobile/customer-monitoring/customer?id=` or `GET /api/mobile/customer-monitoring/order?nbr=` |
 
-Years in `options.years` are 2022 through the current calendar year. 2021 is not a valid `year`.
+Years in `options.years` are 2021 through the current calendar year.
 
-A year with no saved product-report rows returns empty totals and `syncedAt` `""`. The workbooks for 2022 through 2026 can be imported with `scripts/import-customer-product-reports.mjs`. Until that import is saved, those years stay empty on both the web and the phone. Sync from the phone checks one month in Acumatica. It does not read the Excel files.
+A year with no saved product-report rows returns empty totals and `syncedAt` `""`. The workbooks for 2021 through 2026 can be imported with `scripts/import-customer-product-reports.mjs`. Until that import is saved, those years stay empty on both the web and the phone. Sync from the phone checks one month in Acumatica. It does not read the Excel files.
 
 ## Analysis
 
@@ -310,7 +313,7 @@ One response covers Overview, Rankings, Months, and Machines. The phone should s
 
 | Field | Meaning |
 | --- | --- |
-| `averageOrder` | Outside sales divided by outside documents. House accounts are left out, the same way the web book does it |
+| `averageOrder` | Customer sales divided by customer documents. Our companies are left out, the same way the web book does it |
 | `repeatCustomers`, `oneTimeCustomers` | Outside clients with 2 or more documents, and outside clients with one |
 | `repeatShare`, `topShare` | Fractions of outside sales, from 0 to 1 |
 | `quietDays` | The follow-up line used for `quietCustomers` |

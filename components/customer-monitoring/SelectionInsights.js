@@ -3,7 +3,7 @@
 const TOPICS = [
     ["credits", "Credits"],
     ["discount", "Discount"],
-    ["people", "Salespeople"],
+    ["people", "People"],
     ["classes", "Item classes"],
     ["compare", "Last year"],
 ];
@@ -28,27 +28,88 @@ function RankList({ rows, labelOf, detailOf }) {
     );
 }
 
-export default function SelectionInsights({
-    topic,
-    onTopic,
-    metrics = {},
-    itemClasses = [],
-    salespeople = [],
-    discount = null,
+export function YearCompare({
+    year,
+    earlierYears = [],
+    against,
+    onAgainst,
     compare = null,
     compareLoading = false,
     months = [],
     fmtMoney,
     fmtQty,
-    onShowCredits,
 }) {
-    const discountAmount = Number(discount?.discountAmount) || 0;
+    const choices = [...earlierYears].sort((a, b) => a - b);
     const priorByMonth = new Map((compare?.months || []).map((row) => [String(row.month).slice(5, 7), row]));
     const compareRows = (months || []).filter((row) => row.saved !== false || Number(row.orders) > 0 || Number(priorByMonth.get(String(row.month).slice(5, 7))?.orders) > 0);
     const maxCompare = compareRows.reduce((highest, row) => {
         const prior = Number(priorByMonth.get(String(row.month).slice(5, 7))?.orderTotal) || 0;
         return Math.max(highest, Number(row.orderTotal) || 0, prior);
     }, 0);
+    if (!choices.length) {
+        return <p className="cm-note">{year} is the first year in this module, so there is no earlier year to compare.</p>;
+    }
+    return (
+        <div className="cm-figure-body">
+            <p>Compare this selection with any earlier year, from 2021 through {year - 1}. The same branches, months, item classes, and documents stay on.</p>
+            <div className="cm-jumps" role="group" aria-label="Earlier years">
+                {choices.map((item) => (
+                    <button key={item} type="button" className={item === against ? "is-active" : ""} onClick={() => onAgainst(item)}>
+                        {item}
+                    </button>
+                ))}
+            </div>
+            {compareLoading ? <p className="cm-note">Loading {against}…</p> : compare?.classesApplied === false ? (
+                <p className="cm-note">{against} is the sales-order file. It has no item class, so this chart stays off while an item class is selected.</p>
+            ) : compare ? (
+                <>
+                    <p>
+                        The same branches, months, and documents in {compare.year} came to {fmtMoney(compare.orderTotal)} across {fmtQty(compare.orders)} documents.
+                    </p>
+                    <div className="cm-compare" aria-label={`Sales in ${year} and ${compare.year}`}>
+                        {compareRows.map((row) => {
+                            const key = String(row.month).slice(5, 7);
+                            const prior = priorByMonth.get(key);
+                            const currentHeight = maxCompare ? Math.round(((Number(row.orderTotal) || 0) / maxCompare) * 100) : 0;
+                            const priorHeight = maxCompare ? Math.round(((Number(prior?.orderTotal) || 0) / maxCompare) * 100) : 0;
+                            return (
+                                <div key={row.month} className="cm-compare-col" title={`${row.month}: ${fmtMoney(row.orderTotal)} · ${compare.year}: ${fmtMoney(prior?.orderTotal)}`}>
+                                    <div className="cm-compare-plot">
+                                        <span className="is-prior" style={{ height: `${priorHeight}%` }} />
+                                        <span style={{ height: `${currentHeight}%` }} />
+                                    </div>
+                                    <b>{key}</b>
+                                </div>
+                            );
+                        })}
+                    </div>
+                    <p className="cm-note">The lighter bar is {compare.year}. The darker bar is {year}. A month is left out only when neither year has sales. An unsaved month of this year stays at zero.</p>
+                </>
+            ) : <p className="cm-note">That year is not in the list.</p>}
+        </div>
+    );
+}
+
+export default function SelectionInsights({
+    topic,
+    onTopic,
+    metrics = {},
+    itemClasses = [],
+    salespeople = [],
+    creators = [],
+    discount = null,
+    compare = null,
+    compareLoading = false,
+    months = [],
+    year,
+    earlierYears = [],
+    against,
+    onAgainst,
+    fmtMoney,
+    fmtQty,
+    onShowCredits,
+}) {
+    const discountAmount = Number(discount?.discountAmount) || 0;
     const discountRows = [...salespeople]
         .filter((row) => row.discountAmount)
         .sort((a, b) => b.discountAmount - a.discountAmount)
@@ -89,11 +150,18 @@ export default function SelectionInsights({
             ) : null}
             {topic === "people" ? (
                 <div className="cm-figure-body">
-                    <p>Named on the Customer Product Report. A sales-order year does not store a salesperson.</p>
+                    <p>Salesperson and created by are two columns on the Customer Product Report. Adding them counts the same invoices twice. The People page ranks both and lists the clients under each name. A sales-order year does not store either column.</p>
+                    <p><strong>Salesperson</strong></p>
                     <RankList
                         rows={salespeople}
-                        labelOf={(row) => row.salesperson}
-                        detailOf={(row) => `${fmtMoney(row.orderTotal)} · ${fmtQty(row.customers)}`}
+                        labelOf={(row) => row.name || row.salesperson}
+                        detailOf={(row) => `${fmtMoney(row.orderTotal)} · ${fmtQty(row.customers)} clients`}
+                    />
+                    <p><strong>Created by</strong></p>
+                    <RankList
+                        rows={creators}
+                        labelOf={(row) => row.name || row.salesperson}
+                        detailOf={(row) => `${fmtMoney(row.orderTotal)} · ${fmtQty(row.customers)} clients`}
                     />
                 </div>
             ) : null}
@@ -108,35 +176,17 @@ export default function SelectionInsights({
                 </div>
             ) : null}
             {topic === "compare" ? (
-                <div className="cm-figure-body">
-                    {compareLoading ? <p className="cm-note">Loading last year…</p> : compare?.classesApplied === false ? (
-                        <p className="cm-note">Last year is the sales-order file. It has no item class, so this chart stays off while an item class is selected.</p>
-                    ) : compare ? (
-                        <>
-                            <p>
-                                The same branches, months, and documents in {compare.year} came to {fmtMoney(compare.orderTotal)} across {fmtQty(compare.orders)} documents.
-                            </p>
-                            <div className="cm-compare" aria-label={`Sales in this year and ${compare.year}`}>
-                                {compareRows.map((row) => {
-                                    const key = String(row.month).slice(5, 7);
-                                    const prior = priorByMonth.get(key);
-                                    const currentHeight = maxCompare ? Math.round(((Number(row.orderTotal) || 0) / maxCompare) * 100) : 0;
-                                    const priorHeight = maxCompare ? Math.round(((Number(prior?.orderTotal) || 0) / maxCompare) * 100) : 0;
-                                    return (
-                                        <div key={row.month} className="cm-compare-col" title={`${row.month}: ${fmtMoney(row.orderTotal)} · ${compare.year}: ${fmtMoney(prior?.orderTotal)}`}>
-                                            <div className="cm-compare-plot">
-                                                <span className="is-prior" style={{ height: `${priorHeight}%` }} />
-                                                <span style={{ height: `${currentHeight}%` }} />
-                                            </div>
-                                            <b>{key}</b>
-                                        </div>
-                                    );
-                                })}
-                            </div>
-                            <p className="cm-note">The lighter bar is {compare.year}. The darker bar is this year. A month is left out only when neither year has sales. An unsaved month of this year stays at zero.</p>
-                        </>
-                    ) : <p className="cm-note">There is no earlier year in the list to compare.</p>}
-                </div>
+                <YearCompare
+                    year={year}
+                    earlierYears={earlierYears}
+                    against={against}
+                    onAgainst={onAgainst}
+                    compare={compare}
+                    compareLoading={compareLoading}
+                    months={months}
+                    fmtMoney={fmtMoney}
+                    fmtQty={fmtQty}
+                />
             ) : null}
         </div>
     );

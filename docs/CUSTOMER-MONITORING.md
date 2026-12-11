@@ -27,7 +27,7 @@ Only sales orders that match all of these are kept:
 | Order type | `SO` |
 | Status | `Completed` |
 | Date | Inside the month being synced, Philippines offset `+08:00` |
-| Years allowed | 2022 through the current calendar year |
+| Years allowed | 2021 through the current calendar year |
 
 A future month cannot be synced. For the current year, the last allowed month is the month that has already started. A past year can be synced through December.
 
@@ -201,26 +201,37 @@ Analysis, the book brief, the machine board, the supply gap, and the on-page que
 
 ## Screen
 
+Words on this screen:
+
+| Words | Meaning |
+| --- | --- |
+| Customer sales | Invoices whose customer is not one of our companies. The saved field is still `outsideSales`. |
+| Our companies | Invoices billed to our own companies. This is not a selling location. The saved field is still `houseSales`. |
+| Completed sales | Customer sales plus our companies. The overview prints the addition. |
+| Selling branch | The branch on the invoice, such as `BCD` or `MNL`. These amounts split the same completed sales. They are not added to customer sales or to our companies. |
+| Salesperson | The salesperson column on the Customer Product Report. |
+| Created by | The created-by column on the same report. Adding it to a salesperson total counts the same invoices twice. |
+
 Tabs:
 
 | Tab | What it shows |
 | --- | --- |
 | Summary | The sales, customer, and equipment cards. A card opens the list it names. |
-| Customers | One line of totals, then the list filters, then outside customers. Default sort is largest sales first. Opening a row opens the customer popout. Our own branches are not rows here. |
+| Customers | One line of totals, then the list filters, then customers. Default sort is largest sales first. Opening a row opens the customer popout. Our companies are not rows here. |
 | Orders | One line of totals, then saved documents, newest first, 25 per page. On a product-report year these are invoices. Search matches the document number, customer, product, item class, and document type. Opening a row opens the order popout. |
 | Machines | Catalog compared with machine lines. Modes are Catalog, By client, Not sold, and Supplies only. Family narrows the list. Page size is 25. Opening a client opens a popout of machines bought and not bought. |
-| Analysis | One page at a time: Overview, Rankings, One customer, Months, Machines, Supplies. Previous and next on One customer walk the full outside ranking, largest sales first. |
+| Analysis | One page at a time: Overview, Rankings, People, Months, Machines, Supplies. People ranks salesperson and created by and lists the clients under each name. |
 
 Filters on the page:
 
 | Filter | Effect |
 | --- | --- |
-| Year | 2022 through the current year. Changes which saved rows are read, and which source that year uses. |
+| Year | 2021 through the current year. Changes which saved rows are read, and which source that year uses. |
 | Branch | One or more branch codes. On a product-report year this is the selling branch, such as `TAC` for Tacloban. Empty means every branch this account can see. Changes totals, not only the list. |
 | Months | One or more months. The page sends `01` through `12`. The API also accepts `YYYY-MM` inside the year, or a comma-separated list. Empty means the whole year. |
 | Item class | Labels from the report, such as `Eco-Solvent`. Empty means every class. On a product-report year this changes totals. On a sales-order year the class list is empty. |
 | Document | `SO`, `CM`, and any other code printed on the report. Empty means every document type. |
-| Search | Narrows the list on the current tab. On Analysis it does not change totals. It lists up to 8 outside customers and can switch the customer being read. Previous and next still walk the full ranking. |
+| Search | Narrows the list on the current tab. On Analysis it does not change totals. It lists up to 8 customers and can switch the customer being read. |
 | Follow-up after | Customers, and the Analysis pages Overview, Rankings, and One customer. 30, 45, 60, or 90 days. Default is 45. This is a browser choice. It does not change the API. |
 | Customer group | All, Follow-up, Stopped returning, Repeat buyers, One-time. |
 | In the latest month | Last order falls in the latest month that has orders in this selection, or it does not. |
@@ -235,33 +246,33 @@ The status line’s order count is the whole year the account can see. It ignore
 
 ### Cards
 
-The cards are on the Summary tab. Customers, Orders, and Analysis also show the same four headline figures on one line: invoices, outside sales, customers, and machines not sold. Machines uses its own catalog counts. Each card opens a list. Sales cards:
+The cards are on the Summary tab. Customers, Orders, and Analysis also show the same four headline figures on one line: invoices, customer sales, customers, and machines not sold. Machines uses its own catalog counts. Each card opens a list. Sales cards:
 
 | Card | Figure | Opens |
 | --- | --- | --- |
 | Completed orders | `metrics.orders`, house accounts included | Orders |
-| Outside sales | Book outside sales, and the outside average order | Analysis, Overview |
-| Units | Quantity on outside customers only | Orders |
-| Our branches | House-account sales. Kept out of the customer ranking | Analysis, Rankings |
-| Leading branch | The series with the largest filtered amount, and its share | That one series |
+| Customer sales | Sales to customers, and the average customer order. Our companies are not included | Analysis, Overview |
+| Units | Quantity on customer orders only | Orders |
+| Our companies | Invoices billed to our own companies. Kept out of the customer ranking. Not a selling branch | Analysis, Rankings |
+| Leading selling branch | The selling branch with the largest amount, as a share of completed sales | That one selling branch |
 | Strongest month | The month with the largest filtered amount | That one month |
 
 Customer cards:
 
 | Card | Figure | Opens |
 | --- | --- | --- |
-| Customers | Outside customers, with repeat and one-time counts | All customers |
-| Follow-up | Outside customers past the selected day line, and their sales | Follow-up list, longest gap first |
+| Customers | Customers, with repeat and one-time counts. Our companies are not included | All customers |
+| Follow-up | Customers past the selected day line, and their sales | Follow-up list, longest gap first |
 | Stopped returning | Repeat buyers past that line, largest earlier sales first | That list |
-| No order in the latest month | Outside customers whose last order is before the latest month that has sales | That list |
-| Several branches | Outside customers on more than one series | That list |
+| No order in the latest month | Customers whose last order is before the latest month that has sales | That list |
+| Several selling branches | Customers invoiced by more than one selling branch | That list |
 
 Equipment cards:
 
 | Card | Figure | Opens |
 | --- | --- | --- |
 | Machines not sold | Catalog machines with no sale in this view | Machines, Not sold |
-| No machine | Outside customers with no machine on the saved lines | Customers, equipment filter |
+| No machine | Customers with no machine on the saved lines | Customers, equipment filter |
 | Consumables | Ink plus film, paper, and powder | Analysis, Supplies |
 | Parts | Print heads, nozzles, and tubes | Analysis, Supplies |
 | Leading supply | The supply group with the largest amount | Analysis, Supplies |
@@ -279,7 +290,7 @@ The order popout shows the document type, customer, date, status, branch, salesp
 | Catalog | Every catalog machine, and whether it sold in this selection. Search matches inventory id, name, and family |
 | By client | Customers who bought a catalog machine. House accounts are hidden. Open a client in a popout for machines bought and families not bought |
 | Not sold | Catalog machines with no completed sale in this selection |
-| Supplies only | Outside customers who ordered and did not buy a machine |
+| Supplies only | Customers who ordered and did not buy a machine |
 
 ### Supply gap
 
@@ -294,7 +305,7 @@ The Analysis **Supplies** page is separate from the cards. Its heading is “Wha
 
 ### House accounts
 
-A customer whose name is one of our own branches or sister companies cannot be opened. Those accounts stay in the order total as house accounts and stay out of the customer ranking. The name test covers Kelin branch labels (Main, Manila, Cebu, Davao, Bacolod, and the other branch words), Kelin company names, Maximma, Apollomax, Taryo, Lightstar, Waraynon, marketplace names such as Shopee and Lazada, and a few service and warranty accounts.
+A customer whose name is one of our own companies cannot be opened. Those invoices stay in completed sales as our companies and stay out of the customer ranking. This is not the selling branch on the invoice. The name test covers Kelin company and branch labels (Main, Manila, Cebu, Davao, Bacolod, and the other branch words), Maximma, Apollomax, Taryo, Lightstar, Waraynon, marketplace names such as Shopee and Lazada, and a few service and warranty accounts.
 
 ### Quiet customers
 
@@ -341,22 +352,22 @@ Board metrics returned by `view=board`:
 
 | Figure | Rule |
 | --- | --- |
-| Average order | Outside sales divided by outside documents. House accounts are left out. The book and the analysis object use this same figure |
-| Repeat customers | Outside customers with 2 or more orders |
-| One-time customers | Outside customers with exactly one order |
-| Repeat share | Repeat customers’ amount divided by outside sales. The book and the analysis object use this same figure |
-| Top customers | Up to 8 largest outside customers, each with a share of outside sales |
+| Average order | Customer sales divided by customer documents. Our companies are left out. The book and the analysis object use this same figure |
+| Repeat customers | Customers with 2 or more orders |
+| One-time customers | Customers with exactly one order |
+| Repeat share | Repeat customers’ amount divided by customer sales. The book and the analysis object use this same figure |
+| Top customers | Up to 8 largest customers, each with a share of customer sales |
 | Top share | Those top customers’ shares added together |
 | Best month | Month with the highest amount among months that have orders |
 | Slow month | Lowest amount among months that still have orders. Empty when only one month has orders |
-| Quiet customers and share | Quiet outside customers, and that count divided by outside customers. The analysis object uses the API’s 45-day count. The book uses the day line selected on the page |
-| House customers | Counted only if house accounts are still in the customer list passed in. The board and the analysis API remove them first, so this field is 0 there. House sales are `houseSales` on the book and the Our branches card |
+| Quiet customers and share | Quiet customers, and that count divided by customers. The analysis object uses the API’s 45-day count. The book uses the day line selected on the page |
+| House customers | Counted only if our companies are still in the customer list passed in. The board and the analysis API remove them first, so this field is 0 there. Those sales are `houseSales` on the book and the Our companies card |
 | Machines sold / unsold | Catalog machines with a sale in this view, and catalog machines with none |
-| Supplies only | Outside customers who ordered and have no machine line |
+| Supplies only | Customers who ordered and have no machine line |
 
-Pace compares the later part of the active months with the earlier part. Later amount at least 15% above the earlier amount is rising. Later amount at most 85% of the earlier amount is slowing. Otherwise the pace is steady. With six or more active months, the comparison is the last three months against the three before them.
+Pace compares the later part of the active months with the earlier part. Later amount at least 15% above the earlier amount is rising. Later amount at most 85% of the earlier amount is slowing. Otherwise the pace is steady. With six or more active months, the comparison is the last three months against the three before them. The overview and the customer page print both windows, both amounts, the percent difference, and that 15% rule.
 
-`buildBookBrief` is the paragraph at the top of Analysis: outside sales versus house accounts, concentration, pace, the leading branch series, and the quiet accounts that already spent the most (repeat buyers first).
+`buildBookBrief` is the paragraph at the top of Analysis. It shows customer sales plus our companies equaling completed sales, then the selling-branch split of that same total, concentration, pace with both windows and the percent change, and the quiet accounts that already spent the most (repeat buyers first). The People page ranks salesperson and created by and lists the clients under each name.
 
 ### One customer
 
@@ -364,13 +375,13 @@ Pace compares the later part of the active months with the earlier part. Later a
 
 `buildCustomerProfile` turns that into paragraphs:
 
-- Standing: rank among outside customers, order count, dates, total, share of outside sales, average order against the selection average.
+- Standing: rank among customers, order count, dates, total, share of customer sales, average order against the selection average. Pace prints both windows, both amounts, the percent change, and the 15% rule.
 - Rhythm: single order, same-day cluster, or a cadence in days. Then pace, the follow-up line, and the strongest month.
 - Where: which order-number series hold the sales, and whether one order carries half or more of the account.
 - Account: status, class, email, phone.
 - Products: only from saved lines. If no lines are saved, it says so and does not guess machines or supplies.
 
-House accounts are rejected with `404` `This account is a branch, not a customer.`
+Our companies are rejected with `404` `This account is one of our companies, not a customer.`
 
 ### Machines
 
@@ -525,7 +536,7 @@ Query:
 
 | Param | Required | Behavior |
 | --- | --- | --- |
-| `year` | no | Defaults to the current year. Anything outside 2022 through this year is `400` `Choose a year from the list.` |
+| `year` | no | Defaults to the current year. Anything outside 2021 through this year is `400` `Choose a year from the list.` |
 | `view` | no | `board` (default), `orders`, `customer`, `full`, or `compare`. Anything else is `400` `Choose a customer monitoring view.` |
 | `month` or `months` | no | One month, or several separated by commas. Each value is `1`–`12` or `YYYY-MM` inside `year`. A bad value is `400` `Choose a month from 1 to 12.` |
 | `branch` | no | Comma-separated branch codes, such as `TAC,CEB`. |
@@ -537,7 +548,7 @@ Query:
 
 `quiet` is accepted by the shared filter list and is **not** applied on this web route. The page filters quiet customers itself. The phone route does apply `quiet`.
 
-`view=compare` reads the previous year only: month totals and coverage, with the same branch, month, and document filters. The page calls it when Credits, discount, and last year is open. The response is `{ compare: { year, orders, orderTotal, months, classesApplied } }` or `{ compare: null }` when that year is before 2022. `classesApplied` is false when an item class is selected and the earlier year is still the sales-order file, which has no item class. The chart stays off in that case so the two years are not shown as the same selection.
+`view=compare` reads one earlier year: month totals and coverage, with the same branch, month, and document filters. `against` chooses that year. Allowed values are 2021 through the year before the one on screen. Omit it and the previous year is used. The page calls it from Analysis and from Credits, discount, and last year. The response is `{ compare: { year, orders, orderTotal, months, classesApplied }, comparisonYears }` or `{ compare: null, comparisonYears: [] }` when the year on screen is 2021. `comparisonYears` lists every earlier year, including 2021. `classesApplied` is false when an item class is selected and the earlier year is still the sales-order file, which has no item class. The chart stays off in that case so the two years are not shown as the same selection.
 
 #### `view=board`
 
@@ -905,7 +916,7 @@ Shared query parameters:
 
 | Query | Behavior |
 | --- | --- |
-| `year` | Optional. Current year by default. 2022 through this year. |
+| `year` | Optional. Current year by default. 2021 through this year. |
 | `branch` | Optional comma-separated series. Applied after the account’s own branches. Changes totals. |
 | `month` | Optional `1`–`12` or `YYYY-MM` inside the year. One month only. Changes totals. `options.months` still lists the whole year. |
 | `q` | Case-insensitive search. Narrows the list. Headline metrics stay on the year, branch, and month. |
@@ -966,7 +977,7 @@ Field-by-field phone bodies, including the customer card, the order card, and ea
 - Sync the year, or import the workbooks, before trusting a product-report total. Months without a `cm_product_months` row are absent from coverage. The twelve month slots still show zero for an unsaved month, which looks like a quiet month until you read coverage.
 - Sync again to refresh a month. A matching fingerprint does not rewrite the rows. An empty Acumatica response does not delete a month that already has rows.
 - On a product-report year, machine sales and supply gaps come from the report item class and the product name. They do not depend on `cm_order_lines.is_machine`.
-- The header document count on the page is the whole year for the branches this account can see. The cards follow the branch, month, item class, and document filters. `metrics.orders` and `metrics.orderTotal` include house accounts. Outside sales, the customer ranking, and the Units card do not.
+- The header document count on the page is the whole year for the selling branches this account can see. The cards follow the selling branch, month, item class, and document filters. `metrics.orders` and `metrics.orderTotal` include our companies. Customer sales, the customer ranking, and the Units card do not.
 - Customer class, email, and phone on a sales-order year need `node scripts/sync-cm-customers.mjs`. A product-report year shows the salesperson from the report and leaves class, email, and phone empty.
 - Acumatica credentials stay in `.env` and are used only on the server. Do not commit `.env` or the report workbooks.
 - Report dates are read as Excel serials or as month/day/year. The sync request asks Acumatica for `M/D/YYYY 12:00:00 AM`.

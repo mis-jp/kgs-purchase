@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildCustomerMonitoring } from "../lib/customer-monitoring.js";
-import { buildBookBrief, buildCustomerAnalysis, buildCustomerProfile, customerIsQuiet } from "../lib/customer-analysis.js";
+import { buildBookBrief, buildCustomerAnalysis, buildCustomerProfile, buildPeopleReport, customerIsQuiet } from "../lib/customer-analysis.js";
 
 test("analysis separates repeat clients, concentration, and months", () => {
     const report = buildCustomerMonitoring([
@@ -68,17 +68,19 @@ test("a customer profile reads rank, pace, follow-up, branches, and the supply g
     });
     const text = profile.paragraphs.join(" ");
     assert.match(text, /number 2 of 10/);
-    assert.match(text, /20% of sales to outside customers/);
+    assert.match(text, /20% of customer sales/);
     assert.match(text, /above the ₱200 average/);
     assert.match(text, /past the 45-day follow-up line/);
-    assert.match(text, /so spending eased off/);
+    assert.match(text, /75% lower/);
+    assert.match(text, /at least 15% below/);
+    assert.match(text, /spending is slowing/);
     assert.match(text, /one order carries the account/);
-    assert.match(text, /All ₱1,000 is on the BCD order series/);
+    assert.match(text, /All ₱1,000 is on selling branch BCD/);
     assert.match(text, /Email luis@shop\.test\. No phone is saved/);
     assert.match(text, /Item lines are saved for Sep 2026 only, so the product notes are that month/);
     assert.match(text, /DTF printer/);
     assert.match(text, /DTF ink/);
-    assert.equal(profile.facts.find((fact) => fact.label === "Pace").value, "Slowing");
+    assert.equal(profile.facts.find((fact) => fact.label === "Pace").value, "Slowing · Jun–Sep ₱200 vs Jan–Mar ₱800 · 75% lower");
     assert.equal(profile.months.length, 12);
 });
 
@@ -104,7 +106,7 @@ test("a customer with no saved item lines does not invent a machine gap", () => 
         gap: null,
     });
     const text = profile.paragraphs.join(" ");
-    assert.match(text, /the largest outside customer/);
+    assert.match(text, /the largest customer/);
     assert.match(text, /single completed order/);
     assert.match(text, /inside the 45-day follow-up window/);
     assert.match(text, /Item lines are not saved/);
@@ -114,7 +116,7 @@ test("a customer with no saved item lines does not invent a machine gap", () => 
     assert.equal(profile.facts.find((fact) => fact.label === "Phone").value, "None saved");
 });
 
-test("a book brief separates outside sales, our branches, pace, and quiet accounts", () => {
+test("a book brief separates customer sales, our companies, pace, and quiet accounts", () => {
     const brief = buildBookBrief({
         customers: [
             { customerId: "BIG", customerName: "Luis Herrera", orders: 3, orderTotal: 900, quiet: true, daysSinceLastOrder: 60 },
@@ -135,15 +137,23 @@ test("a book brief separates outside sales, our branches, pace, and quiet accoun
         ],
     }, { metrics: { machines: 10, sold: 4, unsold: 6, customers: 1 } });
     const text = brief.paragraphs.join(" ");
-    assert.match(text, /2 outside customers/);
+    assert.match(text, /2 customers/);
     assert.match(text, /₱1,000/);
-    assert.match(text, /our own branches and companies/);
+    assert.match(text, /our own companies/);
+    assert.match(text, /₱1,000\.00 \+ ₱500\.00 = ₱1,500\.00/);
+    assert.match(text, /Selling branches add to ₱1,500\.00, the same completed sales/);
+    assert.match(text, /300% higher/);
+    assert.match(text, /at least 15% above/);
+    assert.match(text, /this selection is rising/);
     assert.match(text, /Luis Herrera/);
-    assert.match(text, /BCD carries/);
+    assert.match(text, /BCD is the leading selling branch/);
     assert.match(text, /4 of 10 machines sold/);
     assert.equal(brief.quietLeaders[0].customerId, "BIG");
     assert.equal(brief.quietLeaders.length, 1);
-    assert.equal(brief.facts.find((fact) => fact.label === "Our branches").value, "₱500");
+    assert.equal(brief.facts.find((fact) => fact.label === "Our companies").value, "₱500.00");
+    assert.equal(brief.facts.find((fact) => fact.label === "Adds up").value, "₱1,000.00 + ₱500.00 = ₱1,500.00");
+    assert.equal(brief.facts.find((fact) => fact.label === "Selling branches").value, "₱1,500.00 · same completed sales");
+    assert.equal(brief.facts.find((fact) => fact.label === "Pace").value, "Rising · Mar–Apr ₱1,200 vs Jan–Feb ₱300 · 300% higher");
     assert.equal(brief.branches[0].branchId, "BCD");
     assert.match(brief.paragraphs.join(" "), /ordered more than once before they stopped/);
     assert.equal(brief.facts.find((fact) => fact.label === "Stopped returning").value, "1 · ₱900");
@@ -202,7 +212,7 @@ test("follow-up days change who counts as quiet", () => {
     assert.equal(brief.quietDays, 90);
 });
 
-test("analysis uses outside sales and the selected follow-up line", () => {
+test("analysis uses customer sales and the selected follow-up line", () => {
     const analysis = buildCustomerAnalysis({
         customers: [
             { customerId: "BIG", customerName: "Luis Herrera", orders: 2, orderTotal: 800, daysSinceLastOrder: 60 },
@@ -217,4 +227,74 @@ test("analysis uses outside sales and the selected follow-up line", () => {
     assert.equal(analysis.quietCustomers, 0);
     assert.equal(analysis.quietDays, 90);
     assert.equal(analysis.houseCustomers, 1);
+});
+
+test("a book brief names a selling-branch gap instead of hiding it", () => {
+    const brief = buildBookBrief({
+        customers: [
+            { customerId: "BIG", customerName: "Luis Herrera", orders: 1, orderTotal: 1000 },
+        ],
+        houseAccounts: [],
+        months: [],
+        branches: [{ branchId: "BCD", orders: 1, customers: 1, orderTotal: 800 }],
+    });
+    assert.equal(brief.facts.find((fact) => fact.label === "Selling branches").value, "₱800.00 · ₱200.00 short");
+    assert.match(brief.paragraphs.join(" "), /₱200\.00 short of completed sales/);
+});
+
+test("people ranks salesperson and created by, and keeps their clients apart", () => {
+    const report = buildPeopleReport({
+        salespeople: [
+            { name: "Ana Cruz", salesperson: "Ana Cruz", orders: 3, customers: 2, orderTotal: 800 },
+            { name: "Ben Santos", salesperson: "Ben Santos", orders: 1, customers: 1, orderTotal: 200 },
+        ],
+        creators: [
+            { name: "Ana Cruz", salesperson: "Ana Cruz", orders: 2, customers: 2, orderTotal: 500 },
+        ],
+        salespersonClients: [
+            {
+                name: "Ana Cruz",
+                clients: [
+                    { customerId: "BIG", customerName: "Luis Herrera", orders: 2, orderTotal: 700, ownCompany: false },
+                    { customerId: "MAIN", customerName: "Kelin Graphics System Corp (MNL)", orders: 1, orderTotal: 100, ownCompany: true },
+                ],
+            },
+        ],
+        creatorClients: [
+            {
+                name: "Ana Cruz",
+                clients: [
+                    { customerId: "BIG", customerName: "Luis Herrera", orders: 2, orderTotal: 500, ownCompany: false },
+                ],
+            },
+        ],
+        coverage: {
+            salespersonNamed: 1000,
+            salespersonBlank: 500,
+            createdByNamed: 500,
+            createdByBlank: 1000,
+            orderTotal: 1500,
+        },
+    });
+    assert.equal(report.available, true);
+    assert.equal(report.salespeople[0].name, "Ana Cruz");
+    assert.equal(report.salespeople[0].rank, 1);
+    assert.equal(report.salespeople[0].clients[0].customerId, "BIG");
+    assert.equal(report.salespeople[0].companySales, 100);
+    assert.equal(report.salespeople[0].customerSales, 700);
+    assert.equal(report.compared[0].name, "Ana Cruz");
+    assert.equal(report.compared[0].difference, 300);
+    assert.equal(report.facts.find((fact) => fact.label === "Salesperson adds up").value, "₱1,000.00 + ₱500.00 = ₱1,500.00");
+    assert.equal(report.facts.find((fact) => fact.label === "Created by adds up").value, "₱500.00 + ₱1,000.00 = ₱1,500.00");
+    const text = report.paragraphs.join(" ");
+    assert.match(text, /counts those invoices twice/);
+    assert.match(text, /Ana Cruz/);
+    assert.match(text, /more as salesperson/);
+});
+
+test("a sales-order year has no salesperson or created-by column", () => {
+    const report = buildPeopleReport({ coverage: null });
+    assert.equal(report.available, false);
+    assert.match(report.paragraphs.join(" "), /sales orders/);
+    assert.equal(report.salespeople.length, 0);
 });

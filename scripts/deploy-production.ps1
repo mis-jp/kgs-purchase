@@ -162,6 +162,14 @@ try {
         Write-Host "If local OK but public fails, run: .\scripts\setup-kgs-purchase-proxy.ps1"
     }
 
+    Write-Step "Load Customer Product Report rows"
+    Write-Host "Workbooks in data\customer-product-reports are written into cm_product_lines."
+    Write-Host "Missing workbooks are skipped. This does not roll the site back."
+    node scripts/import-customer-product-reports.mjs
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "Customer Product Report import did not finish. The site is already up. Put the workbooks in data\customer-product-reports and run: node scripts/import-customer-product-reports.mjs"
+    }
+
     Write-Host ""
     Write-Host "DEPLOY SUCCESS" -ForegroundColor Green
     Write-Host "Open: http://190.92.233.232/kgs-purchase/signin"

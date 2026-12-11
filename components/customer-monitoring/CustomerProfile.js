@@ -100,7 +100,7 @@ export default function CustomerProfile({
                                     <tr>
                                         <th>Date</th>
                                         <th>Invoice</th>
-                                        <th>Branch</th>
+                                        <th>Selling branch</th>
                                         <th className="cm-num">Amount</th>
                                     </tr>
                                 </thead>

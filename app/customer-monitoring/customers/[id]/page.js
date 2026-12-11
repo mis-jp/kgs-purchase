@@ -26,7 +26,7 @@ function fmtDate(value) {
 }
 
 function branchName(id) {
-    if (!id || id === "UNASSIGNED") return "No branch";
+    if (!id || id === "UNASSIGNED") return "No selling branch";
     return id;
 }
 
@@ -178,7 +178,7 @@ function CustomerDetailPage() {
                                 <div className="cm-detail-body">
                                     <dl className="cm-facts">
                                         <div><dt>Date</dt><dd>{fmtDate(detail.order.date)}</dd></div>
-                                        <div><dt>Branch</dt><dd>{detail.order.branchName || branchName(detail.order.branchId)}</dd></div>
+                                        <div><dt>Selling branch</dt><dd>{detail.order.branchName || branchName(detail.order.branchId)}</dd></div>
                                         <div><dt>Total</dt><dd>{fmtMoney(detail.order.orderTotal)} · qty {fmtQty(detail.order.orderedQty)}</dd></div>
                                         {detail.order.salesperson ? <div><dt>Salesperson</dt><dd>{detail.order.salesperson}</dd></div> : null}
                                     </dl>

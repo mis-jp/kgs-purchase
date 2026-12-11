@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCustomerMonitoring, QUIET_AFTER_DAYS, branchFromSalesOrderNumber, isOwnBranchCustomer, monthsWithCoverage, parseQuietDays, splitDocuments } from "../lib/customer-monitoring.js";
+import { buildCustomerMonitoring, QUIET_AFTER_DAYS, branchFromSalesOrderNumber, isOwnBranchCustomer, monthsWithCoverage, parseQuietDays, shapePeople, shapePeopleClients, shapePeopleCoverage, splitDocuments } from "../lib/customer-monitoring.js";
 import { pathAllowedForUser } from "../lib/module-access.js";
 
 test("completed orders roll up by customer, type, and quiet recency", () => {
@@ -99,6 +99,23 @@ test("document split, follow-up days, and unsaved months stay explicit", () => {
     assert.equal(months[0].saved, true);
     assert.equal(months[1].saved, false);
     assert.equal(months[1].orders, 0);
+});
+
+test("salesperson and created-by rows keep every name and flag our companies", () => {
+    const people = shapePeople([
+        { person: "Ben Santos", orders: 1, customers: 1, orderTotal: 50 },
+        { salesperson: "Ana Cruz", orders: 2, customers: 1, orderTotal: 80 },
+        { salesperson: "  ", orders: 1, customers: 1, orderTotal: 10 },
+    ]);
+    assert.deepEqual(people.map((row) => row.name), ["Ana Cruz", "Ben Santos"]);
+    const clients = shapePeopleClients([
+        { person: "Ana Cruz", customerId: "MAIN", customerName: "Kelin Graphics System Corp (MNL)", orders: 1, orderTotal: 40 },
+        { person: "Ana Cruz", customerId: "SHOP", customerName: "Luis Herrera", orders: 1, orderTotal: 90 },
+    ]);
+    assert.equal(clients[0].clients[0].customerId, "SHOP");
+    assert.equal(clients[0].clients[1].ownCompany, true);
+    assert.equal(shapePeopleCoverage(null), null);
+    assert.equal(shapePeopleCoverage({ salespersonNamed: 10, salespersonBlank: 2, createdByNamed: 8, createdByBlank: 4, orderTotal: 12 }).orderTotal, 12);
 });
 
 test("customer monitoring is its own module", () => {

@@ -3543,16 +3543,25 @@ export const MySqlService = {
              FROM cm_product_lines p
              WHERE ${scope.where}
              GROUP BY month`;
-        const peopleSql = `SELECT MAX(TRIM(p.salesperson)) AS salesperson,
+        const personTotalsSql = (column) => `SELECT MAX(TRIM(p.${column})) AS person,
                 COUNT(DISTINCT CONCAT(p.order_type, '|', p.invoice_ref)) AS orders,
                 COUNT(DISTINCT UPPER(TRIM(p.customer_key))) AS customers,
                 SUM(p.line_total) AS orderTotal,
                 SUM(p.qty * p.unit_price * p.discount_percent / 100) AS discountAmount
              FROM cm_product_lines p
-             WHERE ${filtered.where} AND TRIM(COALESCE(p.salesperson, '')) <> ''
-             GROUP BY UPPER(TRIM(p.salesperson))
-             ORDER BY orderTotal DESC
-             LIMIT 12`;
+             WHERE ${filtered.where} AND TRIM(COALESCE(p.${column}, '')) <> ''
+             GROUP BY UPPER(TRIM(p.${column}))
+             ORDER BY orderTotal DESC`;
+        const personClientsSql = (column) => `SELECT MAX(TRIM(p.${column})) AS person,
+                UPPER(TRIM(p.customer_key)) AS customerId,
+                MAX(p.customer_name) AS customerName,
+                COUNT(DISTINCT CONCAT(p.order_type, '|', p.invoice_ref)) AS orders,
+                SUM(p.line_total) AS orderTotal
+             FROM cm_product_lines p
+             WHERE ${filtered.where} AND TRIM(COALESCE(p.${column}, '')) <> ''
+             GROUP BY UPPER(TRIM(p.${column})), UPPER(TRIM(p.customer_key))`;
+        const peopleSql = personTotalsSql("salesperson");
+        const creatorsSql = personTotalsSql("created_by");
         const discountSql = `SELECT
                 SUM(p.qty * p.unit_price * p.discount_percent / 100) AS discountAmount,
                 SUM(CASE WHEN p.discount_percent > 0 THEN 1 ELSE 0 END) AS discountedLines,
@@ -3565,7 +3574,7 @@ export const MySqlService = {
              FROM cm_product_lines p
              WHERE ${filtered.where}
              GROUP BY p.order_type`;
-        const [customers, branches, branchTotals, monthRows, yearMonths, coverage, itemClassRows, orderTypeRows, salespeople, discountRows, documents] = await Promise.all([
+        const [customers, branches, branchTotals, monthRows, yearMonths, coverage, itemClassRows, orderTypeRows, salespeople, discountRows, documents, creators, coverageRows, salespersonClients, creatorClients] = await Promise.all([
             purchasePool.query(customerSql, filtered.params).then((result) => result[0]),
             purchasePool.query(branchSql(open), open.params).then((result) => result[0]),
             purchasePool.query(branchSql(filtered), filtered.params).then((result) => result[0]),
@@ -3600,6 +3609,20 @@ export const MySqlService = {
             purchasePool.query(peopleSql, filtered.params).then((result) => result[0]),
             purchasePool.query(discountSql, filtered.params).then((result) => result[0]),
             purchasePool.query(documentSql, filtered.params).then((result) => result[0]),
+            purchasePool.query(creatorsSql, filtered.params).then((result) => result[0]),
+            purchasePool.query(
+                `SELECT
+                    SUM(CASE WHEN TRIM(COALESCE(p.salesperson, '')) <> '' THEN p.line_total ELSE 0 END) AS salespersonNamed,
+                    SUM(CASE WHEN TRIM(COALESCE(p.salesperson, '')) = '' THEN p.line_total ELSE 0 END) AS salespersonBlank,
+                    SUM(CASE WHEN TRIM(COALESCE(p.created_by, '')) <> '' THEN p.line_total ELSE 0 END) AS createdByNamed,
+                    SUM(CASE WHEN TRIM(COALESCE(p.created_by, '')) = '' THEN p.line_total ELSE 0 END) AS createdByBlank,
+                    SUM(p.line_total) AS orderTotal
+                 FROM cm_product_lines p
+                 WHERE ${filtered.where}`,
+                filtered.params
+            ).then((result) => result[0]),
+            purchasePool.query(personClientsSql("salesperson"), filtered.params).then((result) => result[0]),
+            purchasePool.query(personClientsSql("created_by"), filtered.params).then((result) => result[0]),
         ]);
         return {
             customers,
@@ -3610,7 +3633,11 @@ export const MySqlService = {
             coverage,
             itemClasses: itemClassRows,
             orderTypes: orderTypeRows,
-            salespeople,
+            salespeople: (salespeople || []).map((row) => ({ ...row, salesperson: row.person || row.salesperson })),
+            creators: (creators || []).map((row) => ({ ...row, createdBy: row.person || row.createdBy })),
+            salespersonClients,
+            creatorClients,
+            peopleCoverage: coverageRows[0] || null,
             discount: discountRows[0] || null,
             documents,
             source: "CM",
@@ -3670,7 +3697,8 @@ export const MySqlService = {
                     DATE_FORMAT(MIN(p.txn_date), '%Y-%m-%d') AS firstOrderDate,
                     GROUP_CONCAT(DISTINCT p.branch_id ORDER BY p.branch_id SEPARATOR ',') AS branches,
                     GROUP_CONCAT(DISTINCT p.order_type ORDER BY p.order_type SEPARATOR ',') AS orderTypes,
-                    GROUP_CONCAT(DISTINCT NULLIF(TRIM(p.salesperson), '') ORDER BY p.salesperson SEPARATOR ', ') AS salespeople
+                    GROUP_CONCAT(DISTINCT NULLIF(TRIM(p.salesperson), '') ORDER BY p.salesperson SEPARATOR ', ') AS salespeople,
+                    GROUP_CONCAT(DISTINCT NULLIF(TRIM(p.created_by), '') ORDER BY p.created_by SEPARATOR ', ') AS createdBy
              FROM cm_product_lines p
              WHERE ${scope.where} AND UPPER(TRIM(p.customer_key)) = UPPER(TRIM(?))
              GROUP BY UPPER(TRIM(p.customer_key))`,
@@ -3991,6 +4019,10 @@ export const MySqlService = {
             coverage,
             orderTypes: orderTypeRows,
             salespeople: [],
+            creators: [],
+            salespersonClients: [],
+            creatorClients: [],
+            peopleCoverage: null,
             discount: null,
             documents,
             source: "SO",

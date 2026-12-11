@@ -264,7 +264,7 @@ export default function GapBoard({
                     <span className="cm-gap-label">Who</span>
                     <Check on={quietMonth} disabled={boughtMonth} onChange={(event) => setQuietMonth(event.target.checked)}>No order in {monthLabel(focusMonth)}</Check>
                     <Check on={hasMachine} onChange={(event) => setHasMachine(event.target.checked)}>Has a machine</Check>
-                    <Check on={hideHouse} onChange={(event) => setHideHouse(event.target.checked)}>Hide our branches</Check>
+                    <Check on={hideHouse} onChange={(event) => setHideHouse(event.target.checked)}>Hide our companies</Check>
                 </div>
                 <div className="cm-gap-group">
                     <span className="cm-gap-label">Missing</span>

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { MySqlService } from "@/services/mysql";
-import { QUIET_AFTER_DAYS, buildCustomerMonitoring, customerMonitoringYears, isOwnBranchCustomer, monthsWithCoverage, orderTypeKind, shapeDiscount, shapeSalespeople, splitDocuments, yearEndDate } from "@/lib/customer-monitoring";
+import { QUIET_AFTER_DAYS, buildCustomerMonitoring, comparisonYears, customerMonitoringYears, isOwnBranchCustomer, monthsWithCoverage, orderTypeKind, shapeDiscount, shapePeople, shapePeopleClients, shapePeopleCoverage, shapeSalespeople, splitDocuments, yearEndDate } from "@/lib/customer-monitoring";
 import { getRequestBranchAccess, hasNoBranchAccess, normalizeBranchId } from "@/lib/branch-access";
 import { WEB_SUBMODULES, parseBranchIds, parseMonthFilter } from "@/lib/mobile-monitoring";
 import { rememberCustomerMonitoringYear } from "@/lib/customer-monitoring-cache";
@@ -53,6 +53,7 @@ function decorateCustomers(rows, asOf) {
             orderedQty: Number(row.orderedQty) || 0,
             orderTypes: String(row.orderTypes || "").split(",").map((item) => orderTypeKind(item)).filter(Boolean),
             salespeople: String(row.salespeople || "").trim(),
+            createdBy: String(row.createdBy || "").trim(),
             quiet: days != null && days >= QUIET_AFTER_DAYS,
         };
     });
@@ -238,7 +239,7 @@ export async function GET(request) {
                 customerId: customer.customerId,
                 customerName: customer.customerName || detail.record?.customerName || "",
             })) {
-                return NextResponse.json({ message: "This account is a branch, not a customer." }, { status: 404, ...NO_STORE });
+                return NextResponse.json({ message: "This account is one of our companies, not a customer." }, { status: 404, ...NO_STORE });
             }
             const months = (detail.months || []).map((row) => ({
                 month: String(row.month || ""),
@@ -323,9 +324,11 @@ export async function GET(request) {
 
         const accessKey = access?.allBranches ? "*" : (access?.branchIds || []).map(normalizeBranchId).sort().join(",");
         if (view === "compare") {
-            const priorYear = year - 1;
-            if (!customerMonitoringYears(now).includes(priorYear)) {
-                return NextResponse.json({ compare: null }, NO_STORE);
+            const earlier = comparisonYears(year, now);
+            const requested = Number(searchParams.get("against"));
+            const priorYear = earlier.includes(requested) ? requested : earlier[0];
+            if (!priorYear) {
+                return NextResponse.json({ compare: null, comparisonYears: [] }, NO_STORE);
             }
             try {
                 const rollup = await rememberCustomerMonitoringYear(
@@ -339,7 +342,10 @@ export async function GET(request) {
                         orderTypes,
                     })
                 );
-                return NextResponse.json({ compare: shapeCompare(priorYear, rollup, itemClasses) }, NO_STORE);
+                return NextResponse.json({
+                    compare: shapeCompare(priorYear, rollup, itemClasses),
+                    comparisonYears: earlier,
+                }, NO_STORE);
             } catch (err) {
                 console.warn("[Customer Monitoring] prior year", err.message);
                 return NextResponse.json({ compare: null }, NO_STORE);
@@ -383,6 +389,10 @@ export async function GET(request) {
                 ...documents,
             },
             salespeople: shapeSalespeople(board.salespeople),
+            creators: shapePeople(board.creators, "createdBy"),
+            salespersonClients: shapePeopleClients(board.salespersonClients),
+            creatorClients: shapePeopleClients(board.creatorClients),
+            peopleCoverage: shapePeopleCoverage(board.peopleCoverage),
             discount: shapeDiscount(board.discount),
             compare: null,
             branches: decorateBranches(board.branches),

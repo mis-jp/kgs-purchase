@@ -21,6 +21,10 @@ export async function GET(request) {
                 ? buildCustomerAnalysis(loaded.report, loaded.machines, { quietDays: loaded.filters?.quietDays || 45 })
                 : null,
             salespeople: loaded.salespeople || [],
+            creators: loaded.creators || [],
+            salespersonClients: loaded.salespersonClients || [],
+            creatorClients: loaded.creatorClients || [],
+            peopleCoverage: loaded.peopleCoverage || null,
             discount: loaded.discount || null,
             documents: loaded.documents || null,
             compare: loaded.compare || null,

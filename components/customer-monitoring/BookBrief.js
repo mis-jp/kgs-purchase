@@ -32,8 +32,8 @@ export default function BookBrief({ brief, fmtMoney, fmtQty, branchName, onOpenC
                         <h3>Largest customers</h3>
                         <p>
                             {brief.outsideCustomers > (brief.topCustomers?.length || 0)
-                                ? `The ${fmtQty(brief.topCustomers.length)} largest of ${fmtQty(brief.outsideCustomers)} outside customers. Open a name to read that account.`
-                                : "Outside customers only. Open a name to read that account."}
+                                ? `The ${fmtQty(brief.topCustomers.length)} largest of ${fmtQty(brief.outsideCustomers)} customers. Open a name to read that account. Our companies are not in this list.`
+                                : "Customers only. Our companies are not in this list. Open a name to read that account."}
                         </p>
                     </header>
                     {brief.topCustomers?.length ? (
@@ -45,12 +45,12 @@ export default function BookBrief({ brief, fmtMoney, fmtQty, branchName, onOpenC
                                 </button>
                             ))}
                         </div>
-                    ) : <p className="cm-note">No outside customers in this selection.</p>}
+                    ) : <p className="cm-note">No customers in this selection.</p>}
                 </article>
                 <article className="cm-panel">
                     <header>
-                        <h3>Branch series</h3>
-                        <p>Every series with completed orders in this selection. The letter prefix on the order number is the branch.</p>
+                        <h3>Selling branches</h3>
+                        <p>The branch on the invoice. These amounts are the same completed sales, split by who sold them. They are not added to customer sales or to our companies.</p>
                     </header>
                     {brief.branches.length ? (
                         <div className="cm-book-list">
@@ -61,15 +61,15 @@ export default function BookBrief({ brief, fmtMoney, fmtQty, branchName, onOpenC
                                 </button>
                             ))}
                         </div>
-                    ) : <p className="cm-note">No branch series in this selection.</p>}
+                    ) : <p className="cm-note">No selling branch in this selection.</p>}
                 </article>
                 <article className="cm-panel">
                     <header>
                         <h3>Follow-up by sales</h3>
                         <p>
                             {brief.quietCustomers > brief.quietLeaders.length
-                                ? `The ${fmtQty(brief.quietLeaders.length)} largest of ${fmtQty(brief.quietCustomers)} outside customers with no completed order in ${followDays} days. Repeat means they ordered more than once before they stopped.`
-                                : `Outside customers with no completed order in the last ${followDays} days. Repeat means they ordered more than once before they stopped.`}
+                                ? `The ${fmtQty(brief.quietLeaders.length)} largest of ${fmtQty(brief.quietCustomers)} customers with no completed order in ${followDays} days. Repeat means they ordered more than once before they stopped.`
+                                : `Customers with no completed order in the last ${followDays} days. Repeat means they ordered more than once before they stopped.`}
                         </p>
                     </header>
                     {brief.quietLeaders.length ? (
@@ -81,7 +81,7 @@ export default function BookBrief({ brief, fmtMoney, fmtQty, branchName, onOpenC
                                 </button>
                             ))}
                         </div>
-                    ) : <p className="cm-note">{brief.outsideCustomers ? `No outside customer is past ${followDays} days.` : "No outside customers in this selection."}</p>}
+                    ) : <p className="cm-note">{brief.outsideCustomers ? `No customer is past ${followDays} days.` : "No customers in this selection."}</p>}
                 </article>
             </div>
             ) : null}
