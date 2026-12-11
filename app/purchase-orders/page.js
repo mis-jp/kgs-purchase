@@ -208,6 +208,27 @@ function inclusiveDayCount(start, end) {
     return Math.floor((endMs - startMs) / 86400000) + 1;
 }
 
+/** Calendar days from Ship Out to ETD. Positive when ETD is later; null if either date is missing. */
+function daysFromShipOutToEtd(shipOut, etd) {
+    const start = toDateKey(shipOut);
+    const end = toDateKey(etd);
+    if (!start || !end) return null;
+    const startMs = new Date(`${start}T12:00:00`).getTime();
+    const endMs = new Date(`${end}T12:00:00`).getTime();
+    if (isNaN(startMs) || isNaN(endMs)) return null;
+    return Math.round((endMs - startMs) / 86400000);
+}
+
+function shipEtdDayTitle(span) {
+    if (span == null) return "Blank until both the Ship Out date and the ETD are set.";
+    if (span > 0) return `ETD is ${span} day${span === 1 ? "" : "s"} after this ship-out date.`;
+    if (span < 0) {
+        const late = Math.abs(span);
+        return `Ship out is ${late} day${late === 1 ? "" : "s"} after the ETD.`;
+    }
+    return "Ship Out and ETD are the same day.";
+}
+
 function textIncludes(haystack, needle) {
     if (!needle) return true;
     return String(haystack ?? "").toLowerCase().includes(String(needle).toLowerCase().trim());
@@ -564,9 +585,76 @@ function csvCell(value) {
 }
 
 function csvDate(value) {
-    if (!value) return "";
-    const key = toDateKey(value);
-    return key || String(value).split("T")[0];
+    return isoToYmd(value) || "";
+}
+
+const PO_EXPORT_HEADERS = [
+    "Branch",
+    "Order #",
+    "Vendor ID",
+    "Vendor Name",
+    "Origin",
+    "Status",
+    "Container",
+    "PO Date",
+    "ETD",
+    "Days Late",
+    "Ship Out",
+    "Ship Out to ETD (days)",
+    "ETA",
+    "Received",
+    "Remarks",
+    "User Status",
+    "Weight (kg)",
+    "Amount",
+];
+
+/** One spreadsheet row per logistics line, so every container, date, and remark is included. */
+function poExportRows(po, userInputs) {
+    const ui = getPoUserInputs(userInputs, po.orderNbr, po.orderType);
+    const logistics = getLogisticsEntries(ui, po.receiptDate);
+    const etdValue = po.promisedDate || ui.etd;
+    const late = daysPastPromised(po);
+    const slots = Math.max(logistics.containerNumber.length, 1);
+    const rows = [];
+    for (let i = 0; i < slots; i += 1) {
+        const filled = [
+            logistics.containerNumber[i],
+            logistics.shipOutDate[i],
+            logistics.eta[i],
+            logistics.receivedDate[i],
+            logistics.remarks[i],
+            logistics.userStatus[i],
+        ].some((value) => String(value || "").trim());
+        if (i > 0 && !filled) continue;
+        const vendorName = supplierNameLabel(po);
+        rows.push([
+            csvCell(orderBranchLabel(po)),
+            csvCell(po.orderNbr),
+            csvCell(po.vendorId),
+            csvCell(vendorName === "—" ? "" : vendorName),
+            csvCell(ui.origin || ""),
+            csvCell(normalizePoStatus(po.status)),
+            csvCell(logistics.containerNumber[i] || ""),
+            csvCell(csvDate(po.date)),
+            csvCell(csvDate(etdValue)),
+            late > 0 ? String(late) : "",
+            csvCell(csvDate(logistics.shipOutDate[i])),
+            (() => {
+                const span = daysFromShipOutToEtd(logistics.shipOutDate[i], etdValue);
+                return span == null ? "" : String(span);
+            })(),
+            csvCell(csvDate(logistics.eta[i])),
+            csvCell(csvDate(logistics.receivedDate[i])),
+            csvCell(logistics.remarks[i] || ""),
+            csvCell(logistics.userStatus[i] || "Pending"),
+            po.totalWeightKg == null || !Number.isFinite(Number(po.totalWeightKg))
+                ? ""
+                : Number(Number(po.totalWeightKg).toFixed(2)),
+            orderHasNoAcumaticaCost(po) ? "" : (po.totalAmount ?? ""),
+        ].join(","));
+    }
+    return rows;
 }
 
 /** ERP status from Acumatica — display only (not editable). */
@@ -779,10 +867,111 @@ function PoMultiEntryCell({
     );
 }
 
-function PoColHeader({ label, className = "" }) {
+function PoColHeader({ label, className = "", title }) {
     return (
-        <th className={className}>
+        <th className={className} title={title}>
             <span className="po-th-label">{label}</span>
+        </th>
+    );
+}
+
+function ShipEtdColumnHeader() {
+    const [open, setOpen] = useState(false);
+    const [pos, setPos] = useState(null);
+    const btnRef = useRef(null);
+    const popRef = useRef(null);
+
+    const place = useCallback(() => {
+        const rect = btnRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        const width = Math.min(320, window.innerWidth - 24);
+        let left = rect.right - width;
+        left = Math.max(12, Math.min(left, window.innerWidth - width - 12));
+        const gap = 8;
+        const margin = 12;
+        const spaceBelow = window.innerHeight - rect.bottom - gap - margin;
+        const spaceAbove = rect.top - gap - margin;
+        const placeAbove = spaceAbove > spaceBelow;
+        const room = Math.max(80, placeAbove ? spaceAbove : spaceBelow);
+        setPos({
+            left,
+            top: placeAbove ? undefined : rect.bottom + gap,
+            bottom: placeAbove ? window.innerHeight - rect.top + gap : undefined,
+            maxHeight: Math.min(440, room),
+        });
+    }, []);
+
+    useEffect(() => {
+        if (!open) return undefined;
+        place();
+        const insidePop = (node) => {
+            const pop = popRef.current;
+            return Boolean(pop && node && (node === pop || pop.contains(node)));
+        };
+        const close = (event) => {
+            if (btnRef.current?.contains(event.target)) return;
+            if (insidePop(event.target)) return;
+            setOpen(false);
+        };
+        const onKey = (event) => {
+            if (event.key === "Escape") setOpen(false);
+        };
+        const onScroll = (event) => {
+            if (insidePop(event.target)) return;
+            setOpen(false);
+        };
+        document.addEventListener("mousedown", close);
+        document.addEventListener("keydown", onKey);
+        window.addEventListener("scroll", onScroll, true);
+        window.addEventListener("resize", place);
+        return () => {
+            document.removeEventListener("mousedown", close);
+            document.removeEventListener("keydown", onKey);
+            window.removeEventListener("scroll", onScroll, true);
+            window.removeEventListener("resize", place);
+        };
+    }, [open, place]);
+
+    return (
+        <th className="po-col-ship-etd">
+            <div className="po-th-with-info">
+                <span className="po-th-label">SO → ETD</span>
+                <button
+                    ref={btnRef}
+                    type="button"
+                    className="po-col-info-btn"
+                    aria-label="How SO to ETD is calculated"
+                    aria-expanded={open}
+                    onClick={(event) => {
+                        event.stopPropagation();
+                        setOpen((current) => !current);
+                    }}
+                >
+                    <IconInfo />
+                </button>
+            </div>
+            {open && pos && typeof document !== "undefined" && createPortal(
+                <div
+                    ref={popRef}
+                    className="po-col-info-pop"
+                    role="note"
+                    style={{ left: pos.left, top: pos.top, bottom: pos.bottom, maxHeight: pos.maxHeight }}
+                >
+                    <strong>Ship Out to ETD</strong>
+                    <p>This is the ETD date minus the Ship Out date, counted in calendar days. The column needs both dates before it can show a number.</p>
+                    <p><b>ETD</b> comes from Acumatica Promised On, which is why the ETD column can already show a date such as 2026/12/09 and a late badge. If Promised On is empty, a previously saved ETD on the order is used. The late badge is a different number. It counts days past the promised date and does not fill this column.</p>
+                    <p><b>Ship Out</b> is the date entered on this row. It is saved to your account. If the Ship Out box still shows yyyy/mm/dd, that date is empty, so there is no second date to subtract and this column stays <b>—</b>.</p>
+                    <p>Type a Ship Out date on a row that already has an ETD. The days appear on that row right away.</p>
+                    <ul>
+                        <li>Ship out 2026/12/01 and ETD 2026/12/09 shows <b>8d</b>.</li>
+                        <li>The same day on both shows <b>0d</b>.</li>
+                        <li>A ship-out date after the ETD shows a negative number in amber, such as <b>−3d</b>.</li>
+                        <li><b>—</b> means Ship Out or ETD is still blank.</li>
+                    </ul>
+                    <p>Each container row uses that row’s Ship Out date and the order’s ETD. Export writes the same number as “Ship Out to ETD (days)”.</p>
+                </div>,
+                document.body
+            )}
         </th>
     );
 }
@@ -1765,13 +1954,15 @@ export default function PurchaseOrdersPage() {
 
             const seen = new Set();
             const all = [];
+            const pageSize = 100;
             for (const chunkIds of chunks) {
                 let pageNum = 1;
                 let more = true;
-                while (more && pageNum <= 80) {
+                let collected = 0;
+                while (more && pageNum <= 200) {
                     const params = new URLSearchParams(base);
                     params.set("page", String(pageNum));
-                    params.set("pageSize", "100");
+                    params.set("pageSize", String(pageSize));
                     if (chunkIds) params.set("orderNbrs", chunkIds.join(","));
                     const res = await fetchWithAuth(`/api/po?${params}`);
                     if (!res.ok) {
@@ -1779,13 +1970,18 @@ export default function PurchaseOrdersPage() {
                         throw new Error(body.message || `HTTP ${res.status}`);
                     }
                     const data = await res.json();
-                    for (const order of data.orders || []) {
+                    const batch = data.orders || [];
+                    for (const order of batch) {
                         const key = String(order.orderNbr || "");
                         if (!key || seen.has(key)) continue;
                         seen.add(key);
                         all.push(order);
                     }
-                    more = Boolean(data.hasMore);
+                    collected += batch.length;
+                    const total = Number(data.totalCount);
+                    const serverHasMore = data.hasMore === true
+                        || (Number.isFinite(total) && collected < total && batch.length === pageSize);
+                    more = serverHasMore && batch.length > 0;
                     pageNum += 1;
                 }
             }
@@ -1800,20 +1996,10 @@ export default function PurchaseOrdersPage() {
             }));
 
             const lines = [
-                "Order Nbr,Vendor ID,Vendor Name,Status,PO Date,ETD,Received Date,Total Weight (kg),Total Amount",
-                ...rows.map((po) => [
-                    csvCell(po.orderNbr),
-                    csvCell(po.vendorId),
-                    csvCell(po.vendorName),
-                    csvCell(po.status),
-                    csvDate(po.date),
-                    csvDate(po.promisedDate),
-                    csvDate(po.receiptDate),
-                    po.totalWeightKg == null ? "" : Number(Number(po.totalWeightKg).toFixed(2)),
-                    po.totalAmount ?? "",
-                ].join(",")),
+                PO_EXPORT_HEADERS.map(csvCell).join(","),
+                ...rows.flatMap((po) => poExportRows(po, userInputs)),
             ];
-            const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
+            const blob = new Blob([`\uFEFF${lines.join("\n")}`], { type: "text/csv;charset=utf-8" });
             const url = URL.createObjectURL(blob);
             const link = document.createElement("a");
             link.href = url;
@@ -1956,7 +2142,7 @@ export default function PurchaseOrdersPage() {
                             <IconInfo /> Module Guide
                         </h4>
                         <p className="po-info-text">
-                            PO Date, ETD (Promised On), and Received Date come from Acumatica / Purchase Receipts. Update Ship Out Date and ETA here for logistics tracking. ETD Beyond the Container is the packing list view: each container on an Open PO whose ETD has already passed and still has no Received date. Click an Order # to open that PO alone in a new tab.
+                            PO Date, ETD (Promised On), and Received Date come from Acumatica / Purchase Receipts. Update Ship Out Date and ETA here for logistics tracking. SO → ETD is the ETD date minus the Ship Out date. Use the info icon on that column for examples. ETD Beyond the Container is the packing list view: each container on an Open PO whose ETD has already passed and still has no Received date. Click an Order # to open that PO alone in a new tab.
                         </p>
                         <p className="po-info-text" style={{ marginTop: '0.75rem' }}>
                             Changes to Ship Out Date, ETA, Container #, Remarks, Origin, and User Status are saved to your account and backed up locally. Use the User Status Guide to review each status and filter the table.
@@ -2132,6 +2318,7 @@ export default function PurchaseOrdersPage() {
                                 <PoColHeader label="PO Date" className="po-col-date" />
                                 <PoColHeader label="ETD" className="po-col-etd" />
                                 <PoColHeader label="Ship Out" className="po-col-ship-out" />
+                                <ShipEtdColumnHeader />
                                 <PoColHeader label="ETA" className="po-col-eta" />
                                 <PoColHeader label="Received" className="po-col-received" />
                                 <PoColHeader label="Remarks" className="po-col-remarks" />
@@ -2213,6 +2400,7 @@ export default function PurchaseOrdersPage() {
                                     value={columnFilters.shipOutDate}
                                     onChange={(v) => setColumnFilter("shipOutDate", v)}
                                 />
+                                <th className="po-col-ship-etd"></th>
                                 <ColumnFilterCell
                                     filterKey="eta"
                                     type="date"
@@ -2260,14 +2448,14 @@ export default function PurchaseOrdersPage() {
                         </thead>
                         <tbody>
                             {loading && orders.length === 0 ? (
-                                <tr><td colSpan={17} className="si-loading-cell">
+                                <tr><td colSpan={18} className="si-loading-cell">
                                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1rem', padding: '4rem 0' }}>
                                         <div className="db-spinner db-spinner-lg"></div>
                                         <span style={{ fontWeight: '600', color: 'var(--text-secondary)' }}>Fetching orders...</span>
                                     </div>
                                 </td></tr>
                             ) : displayedOrders.length === 0 ? (
-                                <tr><td colSpan={17} className="si-empty-cell" style={{ padding: '4rem 0' }}>
+                                <tr><td colSpan={18} className="si-empty-cell" style={{ padding: '4rem 0' }}>
                                     {pastPromisedFilter
                                         ? "No open purchase orders are past their promised date for the current filters."
                                         : etdBeyondFilter && overdueShipOutFilter
@@ -2369,6 +2557,23 @@ export default function PurchaseOrdersPage() {
                                                     onRemove={onLogisticsRemove}
                                                 />
                                             </td>
+                                            <td className="po-col-ship-etd">
+                                                <div className="po-multi-entry">
+                                                    {logistics.shipOutDate.map((ship, i) => {
+                                                        const span = daysFromShipOutToEtd(ship, etdValue);
+                                                        return (
+                                                            <div key={i} className="po-multi-entry-row">
+                                                                <span
+                                                                    className={`po-ship-etd-days${span != null && span < 0 ? " is-after" : ""}`}
+                                                                    title={shipEtdDayTitle(span)}
+                                                                >
+                                                                    {span == null ? "—" : `${span}d`}
+                                                                </span>
+                                                            </div>
+                                                        );
+                                                    })}
+                                                </div>
+                                            </td>
                                             <td className="po-multi-entry-td" onClick={(e) => e.stopPropagation()}>
                                                 <PoMultiEntryCell
                                                     type="date"
@@ -2437,7 +2642,7 @@ export default function PurchaseOrdersPage() {
                                         </tr>
                                         {isOpen && (
                                             <tr className="po-lines-row">
-                                                <td colSpan={17}>
+                                                <td colSpan={18}>
                                                     <div className="po-lines-toolbar">
                                                         <span className="po-lines-toolbar-title">Items on {po.orderNbr}</span>
                                                         <Link

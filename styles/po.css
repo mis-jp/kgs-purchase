@@ -887,6 +887,98 @@ select.po-select-box:focus {
 .po-col-date { width: 6%; min-width: 6.25rem; }
 .po-col-etd { width: 6%; min-width: 6.25rem; }
 .po-col-ship-out { width: 6.5%; min-width: 6.5rem; }
+.po-col-ship-etd { width: 5.5%; min-width: 5.4rem; text-align: right; }
+.po-th-with-info {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.15rem;
+    min-width: 0;
+}
+.po-th-with-info .po-th-label {
+    display: block;
+    min-width: 0;
+}
+.po-col-info-btn {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 0.95rem;
+    height: 0.95rem;
+    padding: 0;
+    border: 1px solid var(--border-medium);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--accent, #38bdf8);
+    cursor: pointer;
+}
+.po-col-info-btn svg {
+    width: 11px;
+    height: 11px;
+}
+.po-col-info-btn:hover,
+.po-col-info-btn[aria-expanded="true"] {
+    color: #fff;
+    background: var(--accent, #0284c7);
+    border-color: var(--accent, #0284c7);
+}
+.po-col-info-pop {
+    position: fixed;
+    z-index: 1200;
+    width: min(320px, calc(100vw - 24px));
+    max-height: min(440px, 70vh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0.75rem 0.85rem;
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid var(--border-medium);
+    background: var(--bg-surface, #111827);
+    color: var(--text-primary, #f9fafb);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+    text-align: left;
+    text-transform: none;
+    letter-spacing: 0;
+}
+.po-col-info-pop strong {
+    display: block;
+    margin-bottom: 0.25rem;
+    font-size: 0.82rem;
+}
+.po-col-info-pop p,
+.po-col-info-pop li {
+    margin: 0.35rem 0;
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--text-secondary, #d1d5db);
+}
+.po-col-info-pop ul {
+    margin: 0.25rem 0 0;
+    padding-left: 1rem;
+}
+[data-theme="light"] .po-col-info-pop,
+:root[data-theme="light"] .po-col-info-pop {
+    background: #fff;
+    color: #111827;
+    box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
+}
+[data-theme="light"] .po-col-info-btn:hover,
+[data-theme="light"] .po-col-info-btn[aria-expanded="true"] {
+    color: #fff;
+}
+.po-ship-etd-days {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    width: 100%;
+    min-height: 1.55rem;
+    font-size: 0.72rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+}
+.po-ship-etd-days.is-after { color: #f59e0b; }
 .po-col-eta { width: 6.5%; min-width: 6.5rem; }
 .po-col-received { width: 6.5%; min-width: 6.5rem; }
 .po-col-remarks { width: 8%; min-width: 7rem; }
