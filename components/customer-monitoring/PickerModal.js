@@ -60,6 +60,7 @@ export default function PickerModal({
                         role="dialog"
                         aria-modal="true"
                         aria-label={title || value}
+                        onMouseDown={(event) => event.stopPropagation()}
                         onClick={(event) => event.stopPropagation()}
                     >
                         <header>

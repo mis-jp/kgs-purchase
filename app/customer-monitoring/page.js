@@ -129,7 +129,6 @@ export default function CustomerMonitoringPage() {
     const [menuOpen, setMenuOpen] = useState(false);
     const [yearOpen, setYearOpen] = useState(false);
     const [monthOpen, setMonthOpen] = useState(false);
-    const pickerRef = useRef(null);
     const [branchQuery, setBranchQuery] = useState("");
     const [monthQuery, setMonthQuery] = useState("");
     const [selectedClasses, setSelectedClasses] = useState([]);
@@ -290,21 +289,6 @@ export default function CustomerMonitoringPage() {
             });
         return () => controller.abort();
     }, [tab, year, selected, selectedMonths, selectedClasses, selectedTypes, page, orderQuery, reloadKey]);
-
-    useEffect(() => {
-        if (!menuOpen && !yearOpen && !monthOpen && !classOpen && !typeOpen) return undefined;
-        function onPointerDown(event) {
-            if (!pickerRef.current?.contains(event.target)) {
-                setMenuOpen(false);
-                setYearOpen(false);
-                setMonthOpen(false);
-                setClassOpen(false);
-                setTypeOpen(false);
-            }
-        }
-        document.addEventListener("mousedown", onPointerDown);
-        return () => document.removeEventListener("mousedown", onPointerDown);
-    }, [menuOpen, yearOpen, monthOpen, classOpen, typeOpen]);
 
     useEffect(() => {
         let cancel = false;
@@ -826,7 +810,7 @@ export default function CustomerMonitoringPage() {
                             </button>
                         ))}
                     </nav>
-                    <div className="cm-filter-row cm-scope" aria-label="Year, branch, month, item class, and document" ref={pickerRef} data-tour="toolbar">
+                    <div className="cm-filter-row cm-scope" aria-label="Year, branch, month, item class, and document" data-tour="toolbar">
                         <div className="cm-filter">
                             <span>Year</span>
                         <SelectionMenu
