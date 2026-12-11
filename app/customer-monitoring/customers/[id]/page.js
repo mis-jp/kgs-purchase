@@ -180,7 +180,8 @@ function CustomerDetailPage() {
                                         <div><dt>Date</dt><dd>{fmtDate(detail.order.date)}</dd></div>
                                         <div><dt>Selling branch</dt><dd>{detail.order.branchName || branchName(detail.order.branchId)}</dd></div>
                                         <div><dt>Total</dt><dd>{fmtMoney(detail.order.orderTotal)} · qty {fmtQty(detail.order.orderedQty)}</dd></div>
-                                        {detail.order.salesperson ? <div><dt>Salesperson</dt><dd>{detail.order.salesperson}</dd></div> : null}
+                                        <div><dt>Salesperson</dt><dd>{detail.order.salesperson || "—"}</dd></div>
+                                        <div><dt>Created by</dt><dd>{detail.order.createdBy || "—"}</dd></div>
                                     </dl>
                                     <h3>Lines</h3>
                                     <table className="db-table cm-line-table">
@@ -188,6 +189,8 @@ function CustomerDetailPage() {
                                             <tr>
                                                 <th>Product</th>
                                                 <th>Item class</th>
+                                                <th>Salesperson</th>
+                                                <th>Created by</th>
                                                 <th className="cm-num">Qty</th>
                                                 <th className="cm-num">Amount</th>
                                             </tr>
@@ -197,6 +200,8 @@ function CustomerDetailPage() {
                                                 <tr key={`${line.description}-${index}`}>
                                                     <td>{line.description || line.inventoryId || "—"}</td>
                                                     <td>{line.itemClass || "—"}</td>
+                                                    <td>{line.salesperson || "—"}</td>
+                                                    <td>{line.createdBy || "—"}</td>
                                                     <td className="cm-num">{fmtQty(line.qty)}</td>
                                                     <td className="cm-num">{fmtMoney(line.amount)}</td>
                                                 </tr>

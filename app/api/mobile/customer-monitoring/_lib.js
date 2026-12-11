@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { MySqlService } from "@/services/mysql";
-import { QUIET_AFTER_DAYS, comparisonYears, customerMonitoringYears, isOwnBranchCustomer, monthsWithCoverage, orderTypeKind, shapeDiscount, shapePeople, shapePeopleClients, shapePeopleCoverage, shapeSalespeople, splitDocuments, yearEndDate, buildCustomerMonitoring } from "@/lib/customer-monitoring";
+import { QUIET_AFTER_DAYS, comparisonYears, customerMonitoringYears, isOwnBranchCustomer, monthsWithCoverage, orderTypeKind, parseAgainstYears, shapeDiscount, shapePeople, shapePeopleClients, shapePeopleCoverage, shapeSalespeople, splitDocuments, yearEndDate, buildCustomerMonitoring } from "@/lib/customer-monitoring";
 import { buildMachineCoverage } from "@/lib/machines";
 import { getRequestBranchAccess, hasNoBranchAccess, normalizeBranchId } from "@/lib/branch-access";
 import { publicFilters, readMonitoringFilters } from "@/lib/mobile-monitoring";
@@ -105,6 +105,8 @@ async function loadProductReportYear({ year, now, searchParams, filters, access 
             qty: Number(line.qty) || 0,
             amount: Number(line.amount) || 0,
             unlisted: Number(line.unlisted) === 1,
+            salesperson: String(line.salesperson || "").trim(),
+            createdBy: String(line.createdBy || "").trim(),
         }));
     let catalog = [];
     try {
@@ -171,37 +173,45 @@ async function loadProductReportYear({ year, now, searchParams, filters, access 
         peopleCoverage: shapePeopleCoverage(board.peopleCoverage),
         discount: shapeDiscount(board.discount),
         documents: splitDocuments(board.documents || []),
-        compare: await loadCompare(year, filters, access, now, searchParams.get("against")),
+        ...await loadCompare(year, filters, access, now, searchParams.get("against")),
     };
 }
 
 async function loadCompare(year, filters, access, now, against) {
     const earlier = comparisonYears(year, now);
-    const requested = Number(against);
-    const priorYear = earlier.includes(requested) ? requested : earlier[0];
-    if (!priorYear) return null;
-    try {
-        const prior = await MySqlService.getCustomerMonitoringMonthRollup({
-            year: priorYear,
-            branchIds: filters.branch,
-            months: filters.month ? [filters.month] : [],
-            allowedBranchIds: access?.allBranches ? null : (access?.branchIds || []),
-            itemClasses: filters.itemClass || [],
-            orderTypes: filters.orderType || [],
-        });
-        const months = monthsWithCoverage(priorYear, prior.months, prior.coverage);
-        return {
-            year: priorYear,
-            orders: months.reduce((sum, row) => sum + row.orders, 0),
-            orderTotal: months.reduce((sum, row) => sum + row.orderTotal, 0),
-            months,
-            classesApplied: !(filters.itemClass || []).length || prior.source === "CM",
-            comparisonYears: earlier,
-        };
-    } catch (err) {
-        console.warn("[Mobile monitoring] prior year", err.message);
-        return null;
-    }
+    const priorYears = parseAgainstYears(against, earlier);
+    if (!priorYears.length) return { compare: null, compares: [] };
+    const compares = (await Promise.all(priorYears.map(async (priorYear) => {
+        try {
+            const prior = await MySqlService.getCustomerMonitoringMonthRollup({
+                year: priorYear,
+                branchIds: filters.branch,
+                months: filters.month ? [filters.month] : [],
+                allowedBranchIds: access?.allBranches ? null : (access?.branchIds || []),
+                itemClasses: filters.itemClass || [],
+                orderTypes: filters.orderType || [],
+            });
+            const months = monthsWithCoverage(priorYear, prior.months, prior.coverage);
+            return {
+                year: priorYear,
+                orders: months.reduce((sum, row) => sum + row.orders, 0),
+                orderTotal: months.reduce((sum, row) => sum + row.orderTotal, 0),
+                months,
+                branches: (prior.branches || []).map((row) => ({
+                    branchId: String(row.branchId || "UNASSIGNED").trim().toUpperCase() || "UNASSIGNED",
+                    branchName: String(row.branchName || "").trim(),
+                    orders: Number(row.orders) || 0,
+                    customers: Number(row.customers) || 0,
+                    orderTotal: Number(row.orderTotal) || 0,
+                })).sort((a, b) => b.orderTotal - a.orderTotal || a.branchId.localeCompare(b.branchId)),
+                classesApplied: !(filters.itemClass || []).length || prior.source === "CM",
+            };
+        } catch (err) {
+            console.warn("[Mobile monitoring] prior year", priorYear, err.message);
+            return null;
+        }
+    }))).filter(Boolean);
+    return { compare: compares[0] || null, compares };
 }
 
 export async function loadMobileYear(request) {
@@ -278,6 +288,8 @@ export async function loadMobileYear(request) {
         qty: Number(line.qty) || 0,
         amount: Number(line.amount) || 0,
         unlisted: Number(line.unlisted) === 1,
+        salesperson: String(line.salesperson || "").trim(),
+        createdBy: String(line.createdBy || "").trim(),
     }));
     const asOf = yearEndDate(year, now);
     const monthOrders = filters.month ? orders.filter((order) => String(order.date).slice(0, 7) === filters.month) : orders;
@@ -344,7 +356,7 @@ export async function loadMobileYear(request) {
         peopleCoverage: null,
         discount: shapeDiscount(null),
         documents: splitDocuments(report.orderTypes || []),
-        compare: await loadCompare(year, filters, access, now, searchParams.get("against")),
+        ...await loadCompare(year, filters, access, now, searchParams.get("against")),
         recordSource: "SO",
     };
 }

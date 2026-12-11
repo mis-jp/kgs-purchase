@@ -49,6 +49,8 @@ export async function GET(request) {
             qty: Number(line.qty) || 0,
             amount: Number(line.amount) || 0,
             unlisted: Number(line.unlisted) === 1,
+            salesperson: String(line.salesperson || "").trim(),
+            createdBy: String(line.createdBy || "").trim(),
         }));
         return NextResponse.json({ lines, hasMore: false, window: { year } }, NO_STORE);
     } catch (err) {

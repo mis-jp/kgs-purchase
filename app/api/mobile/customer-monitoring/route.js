@@ -36,6 +36,7 @@ export async function GET(request) {
             discount: loaded.discount || null,
             documents: loaded.documents || null,
             compare: loaded.compare || null,
+            compares: loaded.compares || [],
             customers: page.rows.map(customerCard),
             page: page.page,
             pageSize: page.pageSize,

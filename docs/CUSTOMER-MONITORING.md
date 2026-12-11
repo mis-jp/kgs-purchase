@@ -217,8 +217,9 @@ Tabs:
 | Tab | What it shows |
 | --- | --- |
 | Summary | The sales, customer, and equipment cards. A card opens the list it names. |
-| Customers | One line of totals, then the list filters, then customers. Default sort is largest sales first. Opening a row opens the customer popout. Our companies are not rows here. |
-| Orders | One line of totals, then saved documents, newest first, 25 per page. On a product-report year these are invoices. Search matches the document number, customer, product, item class, and document type. Opening a row opens the order popout. |
+| Customers | One line of totals, then the list filters, then customers. Default sort is largest sales first. Each row includes salesperson and created by. Opening a row opens the customer popout. Our companies are not rows here. |
+| Orders | One line of totals, then saved documents, newest first, 25 per page. On a product-report year these are invoices. Each row and each line includes salesperson and created by. Search matches the document number, customer, product, item class, document type, salesperson, and created by. Opening a row opens the order popout. |
+| Salesperson | Salesperson and created by as tables. Each row is a name, with sales, share of that column, share of invoice lines, clients, orders, average order, customer sales, and our companies. Open a row for the clients under that name. Search matches the person or a client. |
 | Machines | Catalog compared with machine lines. Modes are Catalog, By client, Not sold, and Supplies only. Family narrows the list. Page size is 25. Opening a client opens a popout of machines bought and not bought. |
 | Analysis | One page at a time: Overview, Rankings, People, Months, Machines, Supplies. People ranks salesperson and created by and lists the clients under each name. |
 
@@ -542,13 +543,13 @@ Query:
 | `branch` | no | Comma-separated branch codes, such as `TAC,CEB`. |
 | `itemClass` | no | Comma-separated report labels. Applied on a product-report year. |
 | `orderType` | no | Comma-separated document types, such as `SO,CM`. |
-| `q` | no | Used by `view=orders`. On a product-report year it matches invoice, customer, product, item class, and document type. On a sales-order year it matches order number, customer id, and customer name. |
+| `q` | no | Used by `view=orders`. On a product-report year it matches invoice, customer, product, item class, document type, salesperson, and created by. On a sales-order year it matches order number, customer id, and customer name. |
 | `id` | for `customer` | Customer id. Missing is `400` `Customer id is required.` |
 | `page`, `pageSize` | no | `view=orders` only. Page defaults to 1. Page size defaults to 25 and is clamped to 1–50. |
 
 `quiet` is accepted by the shared filter list and is **not** applied on this web route. The page filters quiet customers itself. The phone route does apply `quiet`.
 
-`view=compare` reads one earlier year: month totals and coverage, with the same branch, month, and document filters. `against` chooses that year. Allowed values are 2021 through the year before the one on screen. Omit it and the previous year is used. The page calls it from Analysis and from Credits, discount, and last year. The response is `{ compare: { year, orders, orderTotal, months, classesApplied }, comparisonYears }` or `{ compare: null, comparisonYears: [] }` when the year on screen is 2021. `comparisonYears` lists every earlier year, including 2021. `classesApplied` is false when an item class is selected and the earlier year is still the sales-order file, which has no item class. The chart stays off in that case so the two years are not shown as the same selection.
+`view=compare` reads one or more earlier years: month totals and coverage, with the same branch, month, item class, and document filters on every year. `against` is one year or several separated by commas, such as `2024,2023,2021`. Allowed values are 2021 through the year before the one on screen. Omit it and the previous year is used. The page calls it from Analysis and from Credits, discount, and years. The response is `{ compare, compares, comparisonYears }`. `compare` is the first year in `compares`, kept for older clients. `compares` is one object per requested year: `{ year, orders, orderTotal, months, classesApplied }`. `comparisonYears` lists every earlier year, including 2021. When the year on screen is 2021 both lists are empty and `compare` is null. `classesApplied` is false when an item class is selected and that earlier year is still the sales-order file, which has no item class. The chart leaves that year off so the years are not shown as the same selection.
 
 #### `view=board`
 

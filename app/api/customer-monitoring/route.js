@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { MySqlService } from "@/services/mysql";
-import { QUIET_AFTER_DAYS, buildCustomerMonitoring, comparisonYears, customerMonitoringYears, isOwnBranchCustomer, monthsWithCoverage, orderTypeKind, shapeDiscount, shapePeople, shapePeopleClients, shapePeopleCoverage, shapeSalespeople, splitDocuments, yearEndDate } from "@/lib/customer-monitoring";
+import { QUIET_AFTER_DAYS, buildCustomerMonitoring, comparisonYears, customerMonitoringYears, isOwnBranchCustomer, monthsWithCoverage, orderTypeKind, parseAgainstYears, shapeDiscount, shapePeople, shapePeopleClients, shapePeopleCoverage, shapeSalespeople, splitDocuments, yearEndDate } from "@/lib/customer-monitoring";
 import { getRequestBranchAccess, hasNoBranchAccess, normalizeBranchId } from "@/lib/branch-access";
 import { WEB_SUBMODULES, parseBranchIds, parseMonthFilter } from "@/lib/mobile-monitoring";
 import { rememberCustomerMonitoringYear } from "@/lib/customer-monitoring-cache";
@@ -89,6 +89,7 @@ function shapeCompare(year, rollup, itemClasses = []) {
         orders: months.reduce((sum, row) => sum + row.orders, 0),
         orderTotal: months.reduce((sum, row) => sum + row.orderTotal, 0),
         months,
+        branches: decorateBranches(rollup?.branches),
         classesApplied: itemClasses.length === 0 || rollup?.source === "CM",
     };
 }
@@ -270,6 +271,8 @@ export async function GET(request) {
                     qty: Number(row.qty) || 0,
                     amount: Number(row.amount) || 0,
                     lastDate: String(row.lastDate || "").slice(0, 10),
+                    salesperson: String(row.salesperson || "").trim(),
+                    createdBy: String(row.createdBy || "").trim(),
                 })),
                 lineMonths: detail.lineMonths || [],
                 recordSource: detail.source === "SO" ? "SO" : "CM",
@@ -283,6 +286,8 @@ export async function GET(request) {
                     branchIds: [order.branchId],
                     qty: Number(order.qty) || 0,
                     amount: Number(order.amount) || 0,
+                    salesperson: String(order.salesperson || "").trim(),
+                    createdBy: String(order.createdBy || "").trim(),
                 })),
                 orderCount: detail.orderCount,
                 window,
@@ -313,6 +318,8 @@ export async function GET(request) {
                     branchIds: [order.branchId],
                     qty: Number(order.qty) || 0,
                     amount: Number(order.amount) || 0,
+                    salesperson: String(order.salesperson || "").trim(),
+                    createdBy: String(order.createdBy || "").trim(),
                 })),
                 page: page.page,
                 pageSize: page.pageSize,
@@ -325,31 +332,34 @@ export async function GET(request) {
         const accessKey = access?.allBranches ? "*" : (access?.branchIds || []).map(normalizeBranchId).sort().join(",");
         if (view === "compare") {
             const earlier = comparisonYears(year, now);
-            const requested = Number(searchParams.get("against"));
-            const priorYear = earlier.includes(requested) ? requested : earlier[0];
-            if (!priorYear) {
-                return NextResponse.json({ compare: null, comparisonYears: [] }, NO_STORE);
+            const priorYears = parseAgainstYears(searchParams.get("against"), earlier);
+            if (!priorYears.length) {
+                return NextResponse.json({ compare: null, compares: [], comparisonYears: [] }, NO_STORE);
             }
-            try {
-                const rollup = await rememberCustomerMonitoringYear(
-                    `${priorYear}:months:${accessKey}:${branch.join(",")}:${monthKeys.join(",")}:${itemClasses.join("|")}:${orderTypes.join("|")}`,
-                    () => MySqlService.getCustomerMonitoringMonthRollup({
-                        year: priorYear,
-                        branchIds: branch,
-                        months: monthKeys,
-                        allowedBranchIds,
-                        itemClasses,
-                        orderTypes,
-                    })
-                );
-                return NextResponse.json({
-                    compare: shapeCompare(priorYear, rollup, itemClasses),
-                    comparisonYears: earlier,
-                }, NO_STORE);
-            } catch (err) {
-                console.warn("[Customer Monitoring] prior year", err.message);
-                return NextResponse.json({ compare: null }, NO_STORE);
-            }
+            const compares = (await Promise.all(priorYears.map(async (priorYear) => {
+                try {
+                    const rollup = await rememberCustomerMonitoringYear(
+                        `${priorYear}:picture:${accessKey}:${branch.join(",")}:${monthKeys.join(",")}:${itemClasses.join("|")}:${orderTypes.join("|")}`,
+                        () => MySqlService.getCustomerMonitoringMonthRollup({
+                            year: priorYear,
+                            branchIds: branch,
+                            months: monthKeys,
+                            allowedBranchIds,
+                            itemClasses,
+                            orderTypes,
+                        })
+                    );
+                    return shapeCompare(priorYear, rollup, itemClasses);
+                } catch (err) {
+                    console.warn("[Customer Monitoring] prior year", priorYear, err.message);
+                    return null;
+                }
+            }))).filter(Boolean);
+            return NextResponse.json({
+                compare: compares[0] || null,
+                compares,
+                comparisonYears: earlier,
+            }, NO_STORE);
         }
 
         const board = await rememberCustomerMonitoringYear(
@@ -379,6 +389,8 @@ export async function GET(request) {
                     orders: row.orders,
                     orderTotal: row.orderTotal,
                     lastOrderDate: row.lastOrderDate,
+                    salespeople: row.salespeople || "",
+                    createdBy: row.createdBy || "",
                 })),
             metrics: {
                 orders: sales.orders,

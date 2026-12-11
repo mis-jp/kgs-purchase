@@ -50,6 +50,8 @@ export async function GET(request) {
             qty: Number(row.qty) || 0,
             amount: Number(row.amount) || 0,
             lastDate: row.lastDate || "",
+            salesperson: String(row.salesperson || "").trim(),
+            createdBy: String(row.createdBy || "").trim(),
         }));
         return NextResponse.json({ purchases, window: { year } }, NO_STORE);
     } catch (err) {

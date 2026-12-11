@@ -1,11 +1,15 @@
 "use client";
 
+import { LineCompare, PairChart } from "./Charts";
+
+const MONTH_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
 const TOPICS = [
     ["credits", "Credits"],
     ["discount", "Discount"],
     ["people", "People"],
     ["classes", "Item classes"],
-    ["compare", "Last year"],
+    ["compare", "Years"],
 ];
 
 function RankList({ rows, labelOf, detailOf }) {
@@ -28,64 +32,101 @@ function RankList({ rows, labelOf, detailOf }) {
     );
 }
 
+const YEAR_COLORS = ["#3157d5", "#8eaaef", "#e0a106", "#3d9b72", "#d4654a", "#8b6bb8"];
+
+function monthKey(row) {
+    return String(row?.month || "").slice(5, 7);
+}
+
 export function YearCompare({
     year,
     earlierYears = [],
-    against,
-    onAgainst,
-    compare = null,
+    selectedYears = [],
+    onChange,
+    compares = [],
     compareLoading = false,
     months = [],
     fmtMoney,
     fmtQty,
 }) {
     const choices = [...earlierYears].sort((a, b) => a - b);
-    const priorByMonth = new Map((compare?.months || []).map((row) => [String(row.month).slice(5, 7), row]));
-    const compareRows = (months || []).filter((row) => row.saved !== false || Number(row.orders) > 0 || Number(priorByMonth.get(String(row.month).slice(5, 7))?.orders) > 0);
-    const maxCompare = compareRows.reduce((highest, row) => {
-        const prior = Number(priorByMonth.get(String(row.month).slice(5, 7))?.orderTotal) || 0;
-        return Math.max(highest, Number(row.orderTotal) || 0, prior);
-    }, 0);
+    const byYear = new Map((compares || []).map((row) => [Number(row.year), row]));
+    const blocked = selectedYears
+        .map((item) => byYear.get(item))
+        .filter((row) => row && row.classesApplied === false);
+    const series = [
+        { year, months, color: YEAR_COLORS[0] },
+        ...selectedYears
+            .map((item) => byYear.get(item))
+            .filter((row) => row && row.classesApplied !== false)
+            .map((row, index) => ({ ...row, color: YEAR_COLORS[(index + 1) % YEAR_COLORS.length] })),
+    ];
+    const monthMaps = series.map((item) => new Map((item.months || []).map((row) => [monthKey(row), row])));
+    const compareRows = (months || []).filter((row) => {
+        const key = monthKey(row);
+        if (row.saved !== false || Number(row.orders) > 0) return true;
+        return monthMaps.some((map) => Number(map.get(key)?.orders) > 0);
+    });
+    const linePoints = compareRows.map((row) => {
+        const key = monthKey(row);
+        return {
+            key: row.month || key,
+            name: MONTH_LABELS[Number(key) - 1] || key,
+            values: monthMaps.map((map) => Number(map.get(key)?.orderTotal) || 0),
+        };
+    });
+    const lineSeries = series.map((item) => ({ name: String(item.year), color: item.color }));
+    const lineHasAmount = linePoints.some((point) => point.values.some((value) => value > 0));
+    function choose(next) {
+        onChange?.([...next].sort((a, b) => b - a));
+    }
     if (!choices.length) {
         return <p className="cm-note">{year} is the first year in this module, so there is no earlier year to compare.</p>;
     }
+    const selectedLabel = selectedYears.length ? selectedYears.join(", ") : "no earlier year";
     return (
         <div className="cm-figure-body">
-            <p>Compare this selection with any earlier year, from 2021 through {year - 1}. The same branches, months, item classes, and documents stay on.</p>
+            <p>
+                The filters stay on. Compare {year} with as many earlier years as you want, from 2021 through {year - 1}.
+                Selling branch, month, item class, and document apply to every year in the chart.
+            </p>
             <div className="cm-jumps" role="group" aria-label="Earlier years">
                 {choices.map((item) => (
-                    <button key={item} type="button" className={item === against ? "is-active" : ""} onClick={() => onAgainst(item)}>
+                    <button
+                        key={item}
+                        type="button"
+                        aria-pressed={selectedYears.includes(item)}
+                        className={selectedYears.includes(item) ? "is-active" : ""}
+                        onClick={() => choose(selectedYears.includes(item) ? selectedYears.filter((value) => value !== item) : [...selectedYears, item])}
+                    >
                         {item}
                     </button>
                 ))}
+                <button type="button" onClick={() => choose(choices)}>All earlier years</button>
+                <button type="button" onClick={() => choose([])}>This year only</button>
             </div>
-            {compareLoading ? <p className="cm-note">Loading {against}…</p> : compare?.classesApplied === false ? (
-                <p className="cm-note">{against} is the sales-order file. It has no item class, so this chart stays off while an item class is selected.</p>
-            ) : compare ? (
+            {compareLoading ? <p className="cm-note">Loading {selectedLabel}…</p> : null}
+            {blocked.map((row) => (
+                <p key={row.year} className="cm-note">{row.year} is the sales-order file. It has no item class, so it stays off this chart while an item class is selected.</p>
+            ))}
+            {compareRows.length ? (
                 <>
                     <p>
-                        The same branches, months, and documents in {compare.year} came to {fmtMoney(compare.orderTotal)} across {fmtQty(compare.orders)} documents.
+                        {series.map((item) => `${item.year} came to ${fmtMoney(item.orderTotal ?? (item.months || []).reduce((sum, row) => sum + (Number(row.orderTotal) || 0), 0))} across ${fmtQty(item.orders ?? (item.months || []).reduce((sum, row) => sum + (Number(row.orders) || 0), 0))} documents`).join(". ")}.
                     </p>
-                    <div className="cm-compare" aria-label={`Sales in ${year} and ${compare.year}`}>
-                        {compareRows.map((row) => {
-                            const key = String(row.month).slice(5, 7);
-                            const prior = priorByMonth.get(key);
-                            const currentHeight = maxCompare ? Math.round(((Number(row.orderTotal) || 0) / maxCompare) * 100) : 0;
-                            const priorHeight = maxCompare ? Math.round(((Number(prior?.orderTotal) || 0) / maxCompare) * 100) : 0;
-                            return (
-                                <div key={row.month} className="cm-compare-col" title={`${row.month}: ${fmtMoney(row.orderTotal)} · ${compare.year}: ${fmtMoney(prior?.orderTotal)}`}>
-                                    <div className="cm-compare-plot">
-                                        <span className="is-prior" style={{ height: `${priorHeight}%` }} />
-                                        <span style={{ height: `${currentHeight}%` }} />
-                                    </div>
-                                    <b>{key}</b>
-                                </div>
-                            );
-                        })}
-                    </div>
-                    <p className="cm-note">The lighter bar is {compare.year}. The darker bar is {year}. A month is left out only when neither year has sales. An unsaved month of this year stays at zero.</p>
+                    {lineHasAmount ? (
+                        <>
+                            <LineCompare
+                                label={`Sales by month for ${series.map((item) => item.year).join(", ")}`}
+                                points={linePoints}
+                                series={lineSeries}
+                                formatValue={fmtMoney}
+                            />
+                            <p className="cm-note">Each line is one year. A month is left out only when none of the selected years has sales. An unsaved month of {year} is drawn at zero. Point to a dot for the exact amount.</p>
+                        </>
+                    ) : <p className="cm-note">No sales amount to plot for these months.</p>}
                 </>
-            ) : <p className="cm-note">That year is not in the list.</p>}
+            ) : <p className="cm-note">No saved months to compare yet.</p>}
         </div>
     );
 }
@@ -98,13 +139,13 @@ export default function SelectionInsights({
     salespeople = [],
     creators = [],
     discount = null,
-    compare = null,
+    compares = [],
     compareLoading = false,
     months = [],
     year,
     earlierYears = [],
-    against,
-    onAgainst,
+    selectedYears = [],
+    onChange,
     fmtMoney,
     fmtQty,
     onShowCredits,
@@ -131,6 +172,15 @@ export default function SelectionInsights({
                         <div><dt>Sales orders</dt><dd>{fmtQty(metrics.salesOrders)} · {fmtMoney(metrics.salesTotal)}</dd></div>
                         <div><dt>Credit memos</dt><dd>{fmtQty(metrics.creditOrders)} · {fmtMoney(metrics.creditTotal)}</dd></div>
                     </dl>
+                    <PairChart
+                        label="Sales orders and credit memos by stored amount"
+                        left={{ name: "Sales orders", value: metrics.salesTotal, tone: "cm-c-sales" }}
+                        right={{ name: "Credit memos", value: metrics.creditTotal, tone: "cm-c-quiet" }}
+                        formatValue={fmtMoney}
+                    />
+                    {Number(metrics.salesTotal) < 0 || Number(metrics.creditTotal) < 0 ? (
+                        <p className="cm-note">Column height is the size of the stored amount. The number above the column is the stored amount.</p>
+                    ) : null}
                     <button type="button" className="cm-export" onClick={onShowCredits}>Show credit memos in Orders</button>
                 </div>
             ) : null}
@@ -179,9 +229,9 @@ export default function SelectionInsights({
                 <YearCompare
                     year={year}
                     earlierYears={earlierYears}
-                    against={against}
-                    onAgainst={onAgainst}
-                    compare={compare}
+                    selectedYears={selectedYears}
+                    onChange={onChange}
+                    compares={compares}
                     compareLoading={compareLoading}
                     months={months}
                     fmtMoney={fmtMoney}

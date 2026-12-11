@@ -3240,7 +3240,8 @@ export const MySqlService = {
             `SELECT l.order_nbr AS orderNbr, o.order_type AS orderType, l.inventory_id AS inventoryId, l.description,
                     l.qty, l.amount, l.unlisted, o.customer_id AS customerId,
                     c.customer_name AS customerName,
-                    DATE_FORMAT(o.order_date, '%Y-%m-%d') AS date, o.branch_id AS branchId
+                    DATE_FORMAT(o.order_date, '%Y-%m-%d') AS date, o.branch_id AS branchId,
+                    '' AS salesperson, '' AS createdBy
              FROM cm_order_lines l
              INNER JOIN cm_orders o ON o.order_type = l.order_type AND o.order_nbr = l.order_nbr
              LEFT JOIN cm_customers c ON c.customer_id = o.customer_id
@@ -3270,7 +3271,8 @@ export const MySqlService = {
                     UPPER(TRIM(o.branch_id)) AS branchId,
                     SUM(l.qty) AS qty,
                     SUM(l.amount) AS amount,
-                    DATE_FORMAT(MAX(o.order_date), '%Y-%m-%d') AS lastDate
+                    DATE_FORMAT(MAX(o.order_date), '%Y-%m-%d') AS lastDate,
+                    '' AS salesperson, '' AS createdBy
              FROM cm_order_lines l
              INNER JOIN cm_orders o ON o.order_type = l.order_type AND o.order_nbr = l.order_nbr
              INNER JOIN (
@@ -3521,7 +3523,9 @@ export const MySqlService = {
                 DATE_FORMAT(MAX(p.txn_date), '%Y-%m-%d') AS lastOrderDate,
                 DATE_FORMAT(MIN(p.txn_date), '%Y-%m-%d') AS firstOrderDate,
                 GROUP_CONCAT(DISTINCT p.branch_id ORDER BY p.branch_id SEPARATOR ',') AS branches,
-                GROUP_CONCAT(DISTINCT p.order_type ORDER BY p.order_type SEPARATOR ',') AS orderTypes
+                GROUP_CONCAT(DISTINCT p.order_type ORDER BY p.order_type SEPARATOR ',') AS orderTypes,
+                GROUP_CONCAT(DISTINCT NULLIF(TRIM(p.salesperson), '') ORDER BY p.salesperson SEPARATOR ', ') AS salespeople,
+                GROUP_CONCAT(DISTINCT NULLIF(TRIM(p.created_by), '') ORDER BY p.created_by SEPARATOR ', ') AS createdBy
              FROM cm_product_lines p
              WHERE ${filtered.where}
              GROUP BY UPPER(TRIM(p.customer_key))
@@ -3651,9 +3655,9 @@ export const MySqlService = {
         const params = [...scope.params];
         const needle = String(q || "").trim();
         if (needle) {
-            where.push("(p.invoice_ref LIKE ? OR p.customer_name LIKE ? OR p.product LIKE ? OR p.item_class LIKE ? OR p.order_type LIKE ?)");
+            where.push("(p.invoice_ref LIKE ? OR p.customer_name LIKE ? OR p.product LIKE ? OR p.item_class LIKE ? OR p.order_type LIKE ? OR p.salesperson LIKE ? OR p.created_by LIKE ?)");
             const like = `%${needle}%`;
-            params.push(like, like, like, like, like);
+            params.push(like, like, like, like, like, like, like);
         }
         const sqlWhere = where.join(" AND ");
         const [[count]] = await purchasePool.query(
@@ -3671,7 +3675,9 @@ export const MySqlService = {
                     UPPER(TRIM(p.customer_key)) AS customerId,
                     MAX(p.customer_name) AS customerName,
                     MAX(p.branch_id) AS branchId,
-                    SUM(p.qty) AS qty, SUM(p.line_total) AS amount
+                    SUM(p.qty) AS qty, SUM(p.line_total) AS amount,
+                    GROUP_CONCAT(DISTINCT NULLIF(TRIM(p.salesperson), '') ORDER BY p.salesperson SEPARATOR ', ') AS salesperson,
+                    GROUP_CONCAT(DISTINCT NULLIF(TRIM(p.created_by), '') ORDER BY p.created_by SEPARATOR ', ') AS createdBy
              FROM cm_product_lines p
              WHERE ${sqlWhere}
              GROUP BY p.order_type, p.invoice_ref, UPPER(TRIM(p.customer_key))
@@ -3710,7 +3716,9 @@ export const MySqlService = {
                     DATE_FORMAT(MIN(p.txn_date), '%Y-%m-%d') AS date,
                     UPPER(TRIM(p.customer_key)) AS customerId,
                     MAX(p.branch_id) AS branchId,
-                    SUM(p.qty) AS qty, SUM(p.line_total) AS amount
+                    SUM(p.qty) AS qty, SUM(p.line_total) AS amount,
+                    GROUP_CONCAT(DISTINCT NULLIF(TRIM(p.salesperson), '') ORDER BY p.salesperson SEPARATOR ', ') AS salesperson,
+                    GROUP_CONCAT(DISTINCT NULLIF(TRIM(p.created_by), '') ORDER BY p.created_by SEPARATOR ', ') AS createdBy
              FROM cm_product_lines p
              WHERE ${scope.where} AND UPPER(TRIM(p.customer_key)) = UPPER(TRIM(?))
              GROUP BY p.order_type, p.invoice_ref, UPPER(TRIM(p.customer_key))
@@ -3764,7 +3772,9 @@ export const MySqlService = {
                         0 AS isMachine,
                         SUM(p.qty) AS qty,
                         SUM(p.line_total) AS amount,
-                        DATE_FORMAT(MAX(p.txn_date), '%Y-%m-%d') AS lastDate
+                        DATE_FORMAT(MAX(p.txn_date), '%Y-%m-%d') AS lastDate,
+                        GROUP_CONCAT(DISTINCT NULLIF(TRIM(p.salesperson), '') ORDER BY p.salesperson SEPARATOR ', ') AS salesperson,
+                        GROUP_CONCAT(DISTINCT NULLIF(TRIM(p.created_by), '') ORDER BY p.created_by SEPARATOR ', ') AS createdBy
                  FROM cm_product_lines p
                  WHERE ${scope.where} AND UPPER(TRIM(p.customer_key)) = UPPER(TRIM(?))
                  GROUP BY p.product
@@ -3814,8 +3824,8 @@ export const MySqlService = {
                     '' AS customerOrder,
                     MAX(p.branch_id) AS branchId,
                     MAX(p.branch_name) AS branchName,
-                    MAX(p.salesperson) AS salesperson,
-                    MAX(p.created_by) AS createdBy
+                    GROUP_CONCAT(DISTINCT NULLIF(TRIM(p.salesperson), '') ORDER BY p.salesperson SEPARATOR ', ') AS salesperson,
+                    GROUP_CONCAT(DISTINCT NULLIF(TRIM(p.created_by), '') ORDER BY p.created_by SEPARATOR ', ') AS createdBy
              FROM cm_product_lines p
              WHERE p.invoice_ref = ?
              GROUP BY p.order_type, p.invoice_ref, UPPER(TRIM(p.customer_key))
@@ -3828,7 +3838,8 @@ export const MySqlService = {
         const [lines] = await purchasePool.query(
             `SELECT p.item_class AS inventoryId, p.product AS description, p.branch_id AS branchId,
                     p.branch_name AS branchName, '' AS warehouseId, p.qty, p.unit_price AS unitPrice,
-                    p.discount_percent AS discountPercent, p.line_total AS amount, p.item_class AS itemClass
+                    p.discount_percent AS discountPercent, p.line_total AS amount, p.item_class AS itemClass,
+                    p.salesperson AS salesperson, p.created_by AS createdBy
              FROM cm_product_lines p
              WHERE p.invoice_ref = ? AND p.order_type = ?
              ORDER BY p.id`,
@@ -3847,7 +3858,8 @@ export const MySqlService = {
         const [lines] = await purchasePool.query(
             `SELECT p.invoice_ref AS orderNbr, p.order_type AS orderType, p.product AS inventoryId, p.product AS description,
                     p.qty, p.line_total AS amount, UPPER(TRIM(p.customer_key)) AS customerId, p.customer_name AS customerName,
-                    DATE_FORMAT(p.txn_date, '%Y-%m-%d') AS date, p.branch_id AS branchId, p.item_class AS itemClass
+                    DATE_FORMAT(p.txn_date, '%Y-%m-%d') AS date, p.branch_id AS branchId, p.item_class AS itemClass,
+                    p.salesperson AS salesperson, p.created_by AS createdBy
              FROM cm_product_lines p
              WHERE p.txn_date BETWEEN ? AND ?
                AND (
@@ -3882,7 +3894,9 @@ export const MySqlService = {
                     p.branch_id AS branchId,
                     SUM(p.qty) AS qty,
                     SUM(p.line_total) AS amount,
-                    DATE_FORMAT(MAX(p.txn_date), '%Y-%m-%d') AS lastDate
+                    DATE_FORMAT(MAX(p.txn_date), '%Y-%m-%d') AS lastDate,
+                    GROUP_CONCAT(DISTINCT NULLIF(TRIM(p.salesperson), '') ORDER BY p.salesperson SEPARATOR ', ') AS salesperson,
+                    GROUP_CONCAT(DISTINCT NULLIF(TRIM(p.created_by), '') ORDER BY p.created_by SEPARATOR ', ') AS createdBy
              FROM cm_product_lines p
              WHERE p.txn_date BETWEEN ? AND ?
                AND UPPER(TRIM(p.item_class)) IN (${classes.map(() => "?").join(",")})
@@ -3899,46 +3913,76 @@ export const MySqlService = {
         await this.ensureCustomerMonitoringTables();
         if (await this.customerProductYearReady(year)) {
             const filtered = this.productLineScope({ year, branchIds, months, allowedBranchIds, itemClasses, orderTypes });
-            const [monthRows] = await purchasePool.query(
-                `SELECT DATE_FORMAT(p.txn_date, '%Y-%m') AS month,
-                        COUNT(DISTINCT CONCAT(p.order_type, '|', p.invoice_ref)) AS orders,
-                        SUM(p.line_total) AS orderTotal,
-                        SUM(p.qty) AS orderedQty
-                 FROM cm_product_lines p
+            const [monthRows, coverage, branchRows] = await Promise.all([
+                purchasePool.query(
+                    `SELECT DATE_FORMAT(p.txn_date, '%Y-%m') AS month,
+                            COUNT(DISTINCT CONCAT(p.order_type, '|', p.invoice_ref)) AS orders,
+                            SUM(p.line_total) AS orderTotal,
+                            SUM(p.qty) AS orderedQty
+                     FROM cm_product_lines p
+                     WHERE ${filtered.where}
+                     GROUP BY month`,
+                    filtered.params
+                ).then((result) => result[0]),
+                purchasePool.query(
+                    `SELECT sync_month AS month, invoice_count AS orders, line_count AS lineCount,
+                            DATE_FORMAT(checked_at, '%Y-%m-%dT%H:%i:%s') AS syncedAt
+                     FROM cm_product_months
+                     WHERE sync_year = ?
+                     ORDER BY sync_month`,
+                    [year]
+                ).then((result) => result[0]),
+                purchasePool.query(
+                    `SELECT p.branch_id AS branchId,
+                            MAX(p.branch_name) AS branchName,
+                            COUNT(DISTINCT CONCAT(p.order_type, '|', p.invoice_ref)) AS orders,
+                            COUNT(DISTINCT UPPER(TRIM(p.customer_key))) AS customers,
+                            SUM(p.line_total) AS orderTotal,
+                            SUM(p.qty) AS orderedQty
+                     FROM cm_product_lines p
+                     WHERE ${filtered.where}
+                     GROUP BY p.branch_id
+                     ORDER BY orderTotal DESC`,
+                    filtered.params
+                ).then((result) => result[0]),
+            ]);
+            return { months: monthRows, coverage, branches: branchRows, source: "CM" };
+        }
+        const filtered = this.customerMonitoringScope({ year, branchIds, months, allowedBranchIds, orderTypes });
+        const [monthRows, coverage, branchRows] = await Promise.all([
+            purchasePool.query(
+                `SELECT DATE_FORMAT(o.order_date, '%Y-%m') AS month,
+                        COUNT(*) AS orders,
+                        SUM(o.order_total) AS orderTotal,
+                        SUM(o.ordered_qty) AS orderedQty
+                 FROM cm_orders o
                  WHERE ${filtered.where}
                  GROUP BY month`,
                 filtered.params
-            );
-            const [coverage] = await purchasePool.query(
-                `SELECT sync_month AS month, invoice_count AS orders, line_count AS lineCount,
-                        DATE_FORMAT(checked_at, '%Y-%m-%dT%H:%i:%s') AS syncedAt
-                 FROM cm_product_months
-                 WHERE sync_year = ?
+            ).then((result) => result[0]),
+            purchasePool.query(
+                `SELECT sync_month AS month, order_count AS orders,
+                        DATE_FORMAT(synced_at, '%Y-%m-%dT%H:%i:%s') AS syncedAt
+                 FROM cm_sync_months
+                 WHERE sync_year = ? AND error_message IS NULL
                  ORDER BY sync_month`,
                 [year]
-            );
-            return { months: monthRows, coverage, source: "CM" };
-        }
-        const filtered = this.customerMonitoringScope({ year, branchIds, months, allowedBranchIds, orderTypes });
-        const [monthRows] = await purchasePool.query(
-            `SELECT DATE_FORMAT(o.order_date, '%Y-%m') AS month,
-                    COUNT(*) AS orders,
-                    SUM(o.order_total) AS orderTotal,
-                    SUM(o.ordered_qty) AS orderedQty
-             FROM cm_orders o
-             WHERE ${filtered.where}
-             GROUP BY month`,
-            filtered.params
-        );
-        const [coverage] = await purchasePool.query(
-            `SELECT sync_month AS month, order_count AS orders,
-                    DATE_FORMAT(synced_at, '%Y-%m-%dT%H:%i:%s') AS syncedAt
-             FROM cm_sync_months
-             WHERE sync_year = ? AND error_message IS NULL
-             ORDER BY sync_month`,
-            [year]
-        );
-        return { months: monthRows, coverage, source: "SO" };
+            ).then((result) => result[0]),
+            purchasePool.query(
+                `SELECT UPPER(TRIM(COALESCE(NULLIF(o.branch_id, ''), 'UNASSIGNED'))) AS branchId,
+                        '' AS branchName,
+                        COUNT(*) AS orders,
+                        COUNT(DISTINCT o.customer_id) AS customers,
+                        SUM(o.order_total) AS orderTotal,
+                        SUM(o.ordered_qty) AS orderedQty
+                 FROM cm_orders o
+                 WHERE ${filtered.where}
+                 GROUP BY branchId
+                 ORDER BY orderTotal DESC`,
+                filtered.params
+            ).then((result) => result[0]),
+        ]);
+        return { months: monthRows, coverage, branches: branchRows, source: "SO" };
     },
 
     async getCustomerMonitoringBoard({ year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [] }) {
@@ -3958,7 +4002,9 @@ export const MySqlService = {
                 DATE_FORMAT(MAX(o.order_date), '%Y-%m-%d') AS lastOrderDate,
                 DATE_FORMAT(MIN(o.order_date), '%Y-%m-%d') AS firstOrderDate,
                     GROUP_CONCAT(DISTINCT UPPER(TRIM(COALESCE(NULLIF(o.branch_id, ''), 'UNASSIGNED'))) ORDER BY o.branch_id SEPARATOR ',') AS branches,
-                    GROUP_CONCAT(DISTINCT o.order_type ORDER BY o.order_type SEPARATOR ',') AS orderTypes
+                    GROUP_CONCAT(DISTINCT o.order_type ORDER BY o.order_type SEPARATOR ',') AS orderTypes,
+                    '' AS salespeople,
+                    '' AS createdBy
              FROM cm_orders o
              LEFT JOIN cm_customers c ON c.customer_id = o.customer_id
              WHERE ${filtered.where}
@@ -4057,7 +4103,8 @@ export const MySqlService = {
                     o.customer_id AS customerId,
                     ${needle ? "c.customer_name" : "(SELECT customer_name FROM cm_customers WHERE customer_id = o.customer_id)"} AS customerName,
                     UPPER(TRIM(COALESCE(NULLIF(o.branch_id, ''), 'UNASSIGNED'))) AS branchId,
-                    o.ordered_qty AS qty, o.order_total AS amount
+                    o.ordered_qty AS qty, o.order_total AS amount,
+                    '' AS salesperson, '' AS createdBy
              FROM cm_orders o ${join}
              WHERE ${sqlWhere}
              ORDER BY o.order_date DESC, o.order_nbr ASC
@@ -4084,7 +4131,9 @@ export const MySqlService = {
                     DATE_FORMAT(MAX(o.order_date), '%Y-%m-%d') AS lastOrderDate,
                     DATE_FORMAT(MIN(o.order_date), '%Y-%m-%d') AS firstOrderDate,
                     GROUP_CONCAT(DISTINCT UPPER(TRIM(COALESCE(NULLIF(o.branch_id, ''), 'UNASSIGNED'))) ORDER BY o.branch_id SEPARATOR ',') AS branches,
-                    GROUP_CONCAT(DISTINCT o.order_type ORDER BY o.order_type SEPARATOR ',') AS orderTypes
+                    GROUP_CONCAT(DISTINCT o.order_type ORDER BY o.order_type SEPARATOR ',') AS orderTypes,
+                    '' AS salespeople,
+                    '' AS createdBy
              FROM cm_orders o
              LEFT JOIN cm_customers c ON c.customer_id = o.customer_id
              WHERE ${scope.where} AND o.customer_id = ?
@@ -4097,7 +4146,8 @@ export const MySqlService = {
                     DATE_FORMAT(o.order_date, '%Y-%m-%d') AS date,
                     o.customer_id AS customerId,
                     UPPER(TRIM(COALESCE(NULLIF(o.branch_id, ''), 'UNASSIGNED'))) AS branchId,
-                    o.ordered_qty AS qty, o.order_total AS amount
+                    o.ordered_qty AS qty, o.order_total AS amount,
+                    '' AS salesperson, '' AS createdBy
              FROM cm_orders o
              WHERE ${scope.where} AND o.customer_id = ?
              ORDER BY o.order_date DESC, o.order_nbr ASC
@@ -4198,7 +4248,12 @@ export const MySqlService = {
              ORDER BY line_nbr`,
             [order.orderType, order.orderNbr]
         );
-        return { ...order, lines };
+        return {
+            ...order,
+            salesperson: "",
+            createdBy: "",
+            lines: (lines || []).map((line) => ({ ...line, salesperson: "", createdBy: "" })),
+        };
     },
 
     /** Distinct item classes for the Stock Items filter dropdown. */

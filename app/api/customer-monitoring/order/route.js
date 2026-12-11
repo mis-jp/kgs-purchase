@@ -20,10 +20,14 @@ export async function GET(request) {
         return NextResponse.json({
             order: {
                 ...order,
+                salesperson: String(order.salesperson || "").trim(),
+                createdBy: String(order.createdBy || "").trim(),
                 orderTotal: Number(order.orderTotal) || 0,
                 orderedQty: Number(order.orderedQty) || 0,
                 lines: (order.lines || []).map((line) => ({
                     ...line,
+                    salesperson: String(line.salesperson || "").trim(),
+                    createdBy: String(line.createdBy || "").trim(),
                     qty: Number(line.qty) || 0,
                     unitPrice: Number(line.unitPrice) || 0,
                     amount: Number(line.amount) || 0,

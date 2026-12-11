@@ -1,5 +1,7 @@
 "use client";
 
+import { DonutChart, branchTone } from "./Charts";
+
 const MONTH_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 function monthName(key) {
@@ -45,9 +47,11 @@ export default function CustomerProfile({
             {maxMonth > 0 ? (
                 <div className="cm-month-chart" aria-label="This customer's sales by month">
                     {monthRows.map((row) => {
-                        const height = Math.round(((Number(row.orderTotal) || 0) / maxMonth) * 100);
+                        const amount = Number(row.orderTotal) || 0;
+                        const height = Math.round((amount / maxMonth) * 100);
+                        const best = amount === maxMonth;
                         return (
-                            <div key={row.month} className="cm-month-col" title={`${row.month}: ${row.orders} orders`}>
+                            <div key={row.month} className={`cm-month-col${best ? " is-best" : ""}`} title={`${row.month}: ${fmtMoney ? fmtMoney(amount) : amount} · ${row.orders} orders`}>
                                 <div className="cm-month-plot">
                                     <span style={{ height: `${height}%` }} />
                                 </div>
@@ -55,6 +59,22 @@ export default function CustomerProfile({
                             </div>
                         );
                     })}
+                </div>
+            ) : null}
+            {(profile.branches || []).filter((row) => Number(row.orderTotal) > 0).length > 1 ? (
+                <div className="cm-block">
+                    <h3>Selling branches</h3>
+                    <p className="cm-note">How invoices for this customer split by the branch on the invoice.</p>
+                    <DonutChart
+                        label="This customer's sales by selling branch"
+                        slices={profile.branches.filter((row) => Number(row.orderTotal) > 0).map((row, index) => ({
+                            key: row.branchId,
+                            name: branchName ? branchName(row.branchId) : (row.branchName || row.branchId),
+                            value: row.orderTotal,
+                            text: fmtMoney ? fmtMoney(row.orderTotal) : row.orderTotal,
+                            tone: branchTone(index),
+                        }))}
+                    />
                 </div>
             ) : null}
             {largestLines.length ? (
@@ -69,6 +89,8 @@ export default function CustomerProfile({
                                         {line.itemClass && line.itemClass !== line.description ? line.itemClass : (line.inventoryId || "—")}
                                         {line.isMachine ? " · Machine" : ""}
                                         {fmtQty ? ` · ${fmtQty(line.qty)}` : ""}
+                                        {line.salesperson ? ` · ${line.salesperson}` : ""}
+                                        {line.createdBy ? ` · created by ${line.createdBy}` : ""}
                                     </span>
                                 </div>
                                 <b>{fmtMoney ? fmtMoney(line.amount) : line.amount}</b>
@@ -101,6 +123,8 @@ export default function CustomerProfile({
                                         <th>Date</th>
                                         <th>Invoice</th>
                                         <th>Selling branch</th>
+                                        <th>Salesperson</th>
+                                        <th>Created by</th>
                                         <th className="cm-num">Amount</th>
                                     </tr>
                                 </thead>
@@ -120,6 +144,8 @@ export default function CustomerProfile({
                                             <td>{fmtDate ? fmtDate(order.date) : order.date}</td>
                                             <td>{order.orderType ? `${order.orderType} ` : ""}{order.orderNbr}</td>
                                             <td>{branchName ? (order.branchIds || []).map(branchName).join(", ") || "—" : "—"}</td>
+                                            <td>{order.salesperson || "—"}</td>
+                                            <td>{order.createdBy || "—"}</td>
                                             <td className="cm-num">{fmtMoney ? fmtMoney(order.amount) : order.amount}</td>
                                         </tr>
                                     ))}

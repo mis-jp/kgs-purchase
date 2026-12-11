@@ -150,9 +150,10 @@ test("a book brief separates customer sales, our companies, pace, and quiet acco
     assert.match(text, /4 of 10 machines sold/);
     assert.equal(brief.quietLeaders[0].customerId, "BIG");
     assert.equal(brief.quietLeaders.length, 1);
-    assert.equal(brief.facts.find((fact) => fact.label === "Our companies").value, "₱500.00");
+    assert.equal(brief.facts.find((fact) => fact.label === "Our companies").value, "₱500.00 · Kelin Graphics System Corp (MNL)");
     assert.equal(brief.facts.find((fact) => fact.label === "Adds up").value, "₱1,000.00 + ₱500.00 = ₱1,500.00");
-    assert.equal(brief.facts.find((fact) => fact.label === "Selling branches").value, "₱1,500.00 · same completed sales");
+    assert.equal(brief.facts.find((fact) => fact.label === "Selling branches").value, "₱1,500.00 · same completed sales · BCD, MNL");
+    assert.equal(brief.companies[0].customerName, "Kelin Graphics System Corp (MNL)");
     assert.equal(brief.facts.find((fact) => fact.label === "Pace").value, "Rising · Mar–Apr ₱1,200 vs Jan–Feb ₱300 · 300% higher");
     assert.equal(brief.branches[0].branchId, "BCD");
     assert.match(brief.paragraphs.join(" "), /ordered more than once before they stopped/);
@@ -161,6 +162,13 @@ test("a book brief separates customer sales, our companies, pace, and quiet acco
     assert.equal(brief.repeatQuiet, 1);
     assert.equal(brief.oneTimeCustomers, 1);
     assert.equal(brief.outsideSales, 1000);
+    assert.equal(brief.repeatSales, 900);
+    assert.equal(brief.oneTimeSales, 100);
+    assert.equal(brief.paceChart.pace, "rising");
+    assert.equal(brief.paceChart.early, 300);
+    assert.equal(brief.paceChart.late, 1200);
+    assert.equal(brief.paceChart.earlyLabel, "Jan–Feb");
+    assert.equal(brief.paceChart.lateLabel, "Mar–Apr");
 });
 
 test("a book brief names months that are not saved", () => {
@@ -227,6 +235,23 @@ test("analysis uses customer sales and the selected follow-up line", () => {
     assert.equal(analysis.quietCustomers, 0);
     assert.equal(analysis.quietDays, 90);
     assert.equal(analysis.houseCustomers, 1);
+    assert.equal(analysis.paceChart, null);
+});
+
+test("analysis pace follows calendar order, not the order months were stored", () => {
+    const analysis = buildCustomerAnalysis({
+        customers: [],
+        months: [
+            { month: "2026-03", orders: 1, orderTotal: 700 },
+            { month: "2026-01", orders: 1, orderTotal: 100 },
+            { month: "2026-02", orders: 1, orderTotal: 200 },
+            { month: "2026-04", orders: 1, orderTotal: 500 },
+        ],
+        branches: [],
+    }, null);
+    assert.equal(analysis.paceChart.pace, "rising");
+    assert.equal(analysis.paceChart.early, 300);
+    assert.equal(analysis.paceChart.late, 1200);
 });
 
 test("a book brief names a selling-branch gap instead of hiding it", () => {
@@ -238,7 +263,7 @@ test("a book brief names a selling-branch gap instead of hiding it", () => {
         months: [],
         branches: [{ branchId: "BCD", orders: 1, customers: 1, orderTotal: 800 }],
     });
-    assert.equal(brief.facts.find((fact) => fact.label === "Selling branches").value, "₱800.00 · ₱200.00 short");
+    assert.equal(brief.facts.find((fact) => fact.label === "Selling branches").value, "₱800.00 · ₱200.00 short · BCD");
     assert.match(brief.paragraphs.join(" "), /₱200\.00 short of completed sales/);
 });
 
@@ -286,6 +311,10 @@ test("people ranks salesperson and created by, and keeps their clients apart", (
     assert.equal(report.compared[0].difference, 300);
     assert.equal(report.facts.find((fact) => fact.label === "Salesperson adds up").value, "₱1,000.00 + ₱500.00 = ₱1,500.00");
     assert.equal(report.facts.find((fact) => fact.label === "Created by adds up").value, "₱500.00 + ₱1,000.00 = ₱1,500.00");
+    assert.deepEqual(report.splits, [
+        { label: "Salesperson", named: 1000, blank: 500 },
+        { label: "Created by", named: 500, blank: 1000 },
+    ]);
     const text = report.paragraphs.join(" ");
     assert.match(text, /counts those invoices twice/);
     assert.match(text, /Ana Cruz/);

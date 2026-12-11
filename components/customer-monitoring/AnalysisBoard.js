@@ -1,5 +1,7 @@
 "use client";
 
+import { ChartLegend, DonutChart, PairChart, StackChart } from "./Charts";
+
 const MONTH_LABELS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 function monthName(key) {
@@ -59,6 +61,7 @@ export default function AnalysisBoard({ analysis, months, loadingMachines, fmtMo
             ) : null}
 
             {showMonths ? (
+            <>
             <article className="cm-panel">
                 <header>
                     <h3>Months</h3>
@@ -67,18 +70,22 @@ export default function AnalysisBoard({ analysis, months, loadingMachines, fmtMo
                             ? `${monthName(analysis.bestMonth.month)} is the strongest, at ${fmtMoney(analysis.bestMonth.orderTotal)}.`
                             : "No month has sales."}
                         {analysis.slowMonth ? ` ${monthName(analysis.slowMonth.month)} is the quietest month that still has sales.` : ""}
+                        {" "}Column height is completed sales. Open a month to filter the selection.
                     </p>
                 </header>
                 <div className="cm-month-chart" aria-label="Sales by month">
                     {monthRows.map((row) => {
                         const missing = row.saved === false;
+                        const best = !missing && analysis.bestMonth && row.month === analysis.bestMonth.month;
+                        const slow = !missing && !best && analysis.slowMonth && row.month === analysis.slowMonth.month;
                         const height = !missing && maxMonth ? Math.round(((Number(row.orderTotal) || 0) / maxMonth) * 100) : 0;
                         const label = missing ? `${row.month}: not saved` : `${row.month}: ${fmtMoney(row.orderTotal)}`;
+                        const className = ["cm-month-col", missing ? "is-missing" : "", best ? "is-best" : "", slow ? "is-slow" : ""].filter(Boolean).join(" ");
                         return (
                             <button
                                 key={row.month}
                                 type="button"
-                                className={`cm-month-col${missing ? " is-missing" : ""}`}
+                                className={className}
                                 title={label}
                                 onClick={() => onSelectMonth?.(String(row.month).slice(5, 7))}
                             >
@@ -90,7 +97,27 @@ export default function AnalysisBoard({ analysis, months, loadingMachines, fmtMo
                         );
                     })}
                 </div>
+                <ChartLegend items={[
+                    analysis.bestMonth ? { name: "Strongest", tone: "cm-c-best" } : null,
+                    analysis.slowMonth && analysis.slowMonth.month !== analysis.bestMonth?.month ? { name: "Quietest month with sales", tone: "cm-c-slow" } : null,
+                    monthRows.some((row) => row.saved === false) ? { name: "Not saved", tone: "cm-c-missing" } : null,
+                ].filter(Boolean)} />
             </article>
+            {analysis.paceChart ? (
+                <article className="cm-panel">
+                    <header>
+                        <h3>Pace · {analysis.paceChart.pace[0].toUpperCase()}{analysis.paceChart.pace.slice(1)}</h3>
+                        <p>{analysis.paceChart.earlyLabel} is the earlier window. {analysis.paceChart.lateLabel} is the later window. Rising means the later window is at least 15% higher. Slowing means it is at least 15% lower.</p>
+                    </header>
+                    <PairChart
+                        label={`Pace windows, ${analysis.paceChart.earlyLabel} and ${analysis.paceChart.lateLabel}`}
+                        left={{ name: analysis.paceChart.earlyLabel, value: analysis.paceChart.early, tone: "cm-c-early" }}
+                        right={{ name: analysis.paceChart.lateLabel, value: analysis.paceChart.late, tone: "cm-c-late" }}
+                        formatValue={fmtMoney}
+                    />
+                </article>
+            ) : null}
+            </>
             ) : null}
 
             {showLists ? (
@@ -129,16 +156,29 @@ export default function AnalysisBoard({ analysis, months, loadingMachines, fmtMo
                     <p>
                         {loadingMachines
                             ? "Loading machine sales for this year."
-                            : `${fmtQty(analysis.machinesSold)} of ${fmtQty(analysis.machineCount)} machines sold. ${fmtQty(analysis.machinesUnsold)} have no sale. ${fmtQty(analysis.suppliesOnly)} customers ordered and did not buy a machine.`}
+                            : `${fmtQty(analysis.machinesSold)} of ${fmtQty(analysis.machineCount)} machines sold. ${fmtQty(analysis.machinesUnsold)} have no sale. ${fmtQty(analysis.suppliesOnly)} customers ordered and did not buy a machine. The circle counts machines. A family bar’s length is how many machines that family has, and the green part is how many sold.`}
                     </p>
                 </header>
                 {loadingMachines ? null : (
-                    <RankList
-                        rows={analysis.families}
-                        labelOf={(row) => row.family}
-                        amountOf={(row) => row.amount}
-                        detailOf={(row) => `${fmtQty(row.sold)} of ${fmtQty(row.machines)} sold · ${fmtMoney(row.amount)}`}
-                    />
+                    <>
+                        <DonutChart
+                            label="Machines sold and machines with no sale"
+                            slices={[
+                                { key: "sold", name: "Sold", value: analysis.machinesSold, text: fmtQty(analysis.machinesSold), tone: "cm-c-sold" },
+                                { key: "unsold", name: "No sale", value: analysis.machinesUnsold, text: fmtQty(analysis.machinesUnsold), tone: "cm-c-unsold" },
+                            ]}
+                        />
+                        <StackChart
+                            label="Machine families by how many sold"
+                            rows={analysis.families}
+                            labelOf={(row) => row.family}
+                            detailOf={(row) => `${fmtQty(row.sold)} of ${fmtQty(row.machines)} · ${fmtMoney(row.amount)}`}
+                            segments={[
+                                { key: "sold", name: "Sold", tone: "cm-c-sold", valueOf: (row) => row.sold },
+                                { key: "unsold", name: "No sale", tone: "cm-c-unsold", valueOf: (row) => Math.max(0, (Number(row.machines) || 0) - (Number(row.sold) || 0)) },
+                            ]}
+                        />
+                    </>
                 )}
             </article>
             ) : null}

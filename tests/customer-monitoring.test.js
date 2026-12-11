@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCustomerMonitoring, QUIET_AFTER_DAYS, branchFromSalesOrderNumber, isOwnBranchCustomer, monthsWithCoverage, parseQuietDays, shapePeople, shapePeopleClients, shapePeopleCoverage, splitDocuments } from "../lib/customer-monitoring.js";
+import { buildCustomerMonitoring, QUIET_AFTER_DAYS, branchFromSalesOrderNumber, comparisonYears, isOwnBranchCustomer, monthsWithCoverage, parseAgainstYears, parseQuietDays, shapePeople, shapePeopleClients, shapePeopleCoverage, splitDocuments } from "../lib/customer-monitoring.js";
 import { pathAllowedForUser } from "../lib/module-access.js";
 
 test("completed orders roll up by customer, type, and quiet recency", () => {
@@ -116,6 +116,14 @@ test("salesperson and created-by rows keep every name and flag our companies", (
     assert.equal(clients[0].clients[1].ownCompany, true);
     assert.equal(shapePeopleCoverage(null), null);
     assert.equal(shapePeopleCoverage({ salespersonNamed: 10, salespersonBlank: 2, createdByNamed: 8, createdByBlank: 4, orderTotal: 12 }).orderTotal, 12);
+});
+
+test("against accepts every earlier year the reader selects", () => {
+    const earlier = comparisonYears(2026, new Date("2026-06-01T00:00:00Z"));
+    assert.deepEqual(parseAgainstYears("", earlier), [2025]);
+    assert.deepEqual(parseAgainstYears("2021,2024,2024,2026", earlier), [2024, 2021]);
+    assert.deepEqual(parseAgainstYears("2019", earlier), [2025]);
+    assert.deepEqual(parseAgainstYears("", comparisonYears(2021, new Date("2026-06-01T00:00:00Z"))), []);
 });
 
 test("customer monitoring is its own module", () => {

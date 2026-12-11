@@ -29,8 +29,8 @@ export async function GET(request) {
                 customerOrder: order.customerOrder || "",
                 branchId: order.branchId || "",
                 branchName: order.branchName || "",
-                salesperson: order.salesperson || "",
-                createdBy: order.createdBy || "",
+                salesperson: String(order.salesperson || "").trim(),
+                createdBy: String(order.createdBy || "").trim(),
                 lines: (order.lines || []).map((line) => ({
                     inventoryId: line.inventoryId,
                     description: line.description || "",
@@ -42,6 +42,8 @@ export async function GET(request) {
                     unitPrice: Number(line.unitPrice) || 0,
                     discountPercent: Number(line.discountPercent) || 0,
                     amount: Number(line.amount) || 0,
+                    salesperson: String(line.salesperson || "").trim(),
+                    createdBy: String(line.createdBy || "").trim(),
                 })),
             },
         });

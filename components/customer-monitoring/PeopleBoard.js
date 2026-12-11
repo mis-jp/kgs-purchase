@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { DonutChart, GroupChart, HBarChart, StackChart } from "./Charts";
 
 function shareLabel(share) {
     if (!(Number(share) > 0)) return "0%";
@@ -8,31 +9,25 @@ function shareLabel(share) {
     return `${Math.round(share * 100)}%`;
 }
 
-function PersonColumn({ title, hint, rows, openName, onOpen, fmtMoney, fmtQty }) {
+function PersonColumn({ title, hint, rows, openName, onOpen, fmtMoney, fmtQty, tone }) {
     return (
         <article className="cm-panel">
             <header>
                 <h3>{title}</h3>
-                <p>{hint}</p>
+                <p>{hint} Bar length is the line total under that name. Open a name to see the clients.</p>
             </header>
-            {rows.length ? (
-                <div className="cm-book-list">
-                    {rows.map((row) => (
-                        <button
-                            key={row.name}
-                            type="button"
-                            className={openName === row.name ? "is-on" : ""}
-                            onClick={() => onOpen(row.name)}
-                        >
-                            <strong>{row.rank}. {row.name}</strong>
-                            <span>
-                                {fmtMoney(row.orderTotal)} · {shareLabel(row.shareOfNamed)} of this column · {fmtQty(row.customers)} clients
-                                {row.companySales ? ` · ${fmtMoney(row.companySales)} our companies` : ""}
-                            </span>
-                        </button>
-                    ))}
-                </div>
-            ) : <p className="cm-note">No name is filled in for this column.</p>}
+            <HBarChart
+                label={`${title} ranked by line total`}
+                rows={rows}
+                keyOf={(row) => row.name}
+                labelOf={(row) => `${row.rank}. ${row.name}`}
+                amountOf={(row) => row.orderTotal}
+                detailOf={(row) => `${fmtMoney(row.orderTotal)} · ${shareLabel(row.shareOfNamed)} of this column · ${fmtQty(row.customers)} clients${row.companySales ? ` · ${fmtMoney(row.companySales)} our companies` : ""}`}
+                onSelect={(row) => onOpen(row.name)}
+                selected={(row) => openName === row.name}
+                tone={tone}
+                empty="No name is filled in for this column."
+            />
         </article>
     );
 }
@@ -58,6 +53,25 @@ export default function PeopleBoard({ report, fmtMoney, fmtQty, onOpenCustomer }
                     ))}
                 </dl>
             ) : null}
+            {report.splits?.some((row) => row.named || row.blank) ? (
+                <article className="cm-panel">
+                    <header>
+                        <h3>Named and blank</h3>
+                        <p>Each bar is one column and fills the width of that column. Blue is named. Gray is blank. The two columns are not added together.</p>
+                    </header>
+                    <StackChart
+                        label="Named and blank amounts in the salesperson and created-by columns"
+                        rows={report.splits}
+                        labelOf={(row) => row.label}
+                        detailOf={(row) => `${fmtMoney(row.named)} named · ${fmtMoney(row.blank)} blank`}
+                        scale="share"
+                        segments={[
+                            { key: "named", name: "Named", tone: "cm-c-named", valueOf: (row) => row.named },
+                            { key: "blank", name: "Blank", tone: "cm-c-blank", valueOf: (row) => row.blank },
+                        ]}
+                    />
+                </article>
+            ) : null}
             {report.available ? (
                 <div className="cm-analysis-grid">
                     <PersonColumn
@@ -68,6 +82,7 @@ export default function PeopleBoard({ report, fmtMoney, fmtQty, onOpenCustomer }
                         onOpen={(name) => setOpen((current) => (current?.role === "salesperson" && current.name === name ? null : { role: "salesperson", name }))}
                         fmtMoney={fmtMoney}
                         fmtQty={fmtQty}
+                        tone="cm-c-sales"
                     />
                     <PersonColumn
                         title="Created by"
@@ -77,6 +92,7 @@ export default function PeopleBoard({ report, fmtMoney, fmtQty, onOpenCustomer }
                         onOpen={(name) => setOpen((current) => (current?.role === "created" && current.name === name ? null : { role: "created", name }))}
                         fmtMoney={fmtMoney}
                         fmtQty={fmtQty}
+                        tone="cm-c-house"
                     />
                 </div>
             ) : null}
@@ -84,19 +100,18 @@ export default function PeopleBoard({ report, fmtMoney, fmtQty, onOpenCustomer }
                 <article className="cm-panel">
                     <header>
                         <h3>Same name in both columns</h3>
-                        <p>Each pair is one person. The two amounts count different lines. They are not supposed to match, and they are not added.</p>
+                        <p>Each pair is one person. The two bars count different lines. They are not supposed to match, and they are not added. Both bars use the same scale.</p>
                     </header>
-                    <div className="cm-book-list">
-                        {report.compared.map((row) => (
-                            <div key={row.name} className="cm-book-list-row">
-                                <strong>{row.name}</strong>
-                                <span>
-                                    Salesperson {fmtMoney(row.salespersonTotal)} · Created by {fmtMoney(row.createdByTotal)}
-                                    {row.difference ? ` · ${fmtMoney(Math.abs(row.difference))} ${row.difference > 0 ? "more as salesperson" : "more as created by"}` : " · same amount"}
-                                </span>
-                            </div>
-                        ))}
-                    </div>
+                    <GroupChart
+                        label="Same name compared as salesperson and as created by"
+                        rows={report.compared}
+                        labelOf={(row) => row.name}
+                        detailOf={(row) => `Salesperson ${fmtMoney(row.salespersonTotal)} · Created by ${fmtMoney(row.createdByTotal)}${row.difference ? ` · ${fmtMoney(Math.abs(row.difference))} ${row.difference > 0 ? "more as salesperson" : "more as created by"}` : " · same amount"}`}
+                        series={[
+                            { key: "salesperson", name: "Salesperson", tone: "cm-c-sales", valueOf: (row) => row.salespersonTotal },
+                            { key: "created", name: "Created by", tone: "cm-c-house", valueOf: (row) => row.createdByTotal },
+                        ]}
+                    />
                 </article>
             ) : null}
             {active ? (
@@ -106,33 +121,30 @@ export default function PeopleBoard({ report, fmtMoney, fmtQty, onOpenCustomer }
                         <p>
                             {open.role === "salesperson" ? "Salesperson" : "Created by"} on {fmtMoney(active.orderTotal)}.
                             {" "}{fmtMoney(active.customerSales)} is customer sales and {fmtMoney(active.companySales)} is our companies.
-                            {" "}A client amount is only the lines under this name, not that client's whole account when another person also appears.
+                            {" "}A client amount is only the lines under this name, not the whole account when another person also appears.
                             {" "}{shareLabel(active.shareOfNamed)} of this column · {shareLabel(active.shareOfLines)} of invoice lines · average order {fmtMoney(active.averageOrder)}.
                         </p>
                     </header>
-                    {active.clients.length ? (
-                        <div className="cm-book-list">
-                            {active.clients.map((client) => {
-                                const body = (
-                                    <>
-                                        <strong>
-                                            {client.customerName || client.customerId}
-                                            {client.ownCompany ? <span className="cm-person-tag">Our company</span> : null}
-                                        </strong>
-                                        <span>{shareLabel(client.share)} · {fmtMoney(client.orderTotal)} · {fmtQty(client.orders)} orders</span>
-                                    </>
-                                );
-                                if (client.ownCompany) {
-                                    return <div key={client.customerId} className="cm-book-list-row">{body}</div>;
-                                }
-                                return (
-                                    <button key={client.customerId} type="button" onClick={() => onOpenCustomer?.(client.customerId)}>
-                                        {body}
-                                    </button>
-                                );
-                            })}
-                        </div>
-                    ) : <p className="cm-note">No clients are saved under this name.</p>}
+                    {(active.customerSales > 0 || active.companySales > 0) ? (
+                        <DonutChart
+                            label={`${active.name} split into customer sales and our companies`}
+                            slices={[
+                                { key: "customers", name: "Customer sales", value: active.customerSales, text: fmtMoney(active.customerSales), tone: "cm-c-sales" },
+                                { key: "companies", name: "Our companies", value: active.companySales, text: fmtMoney(active.companySales), tone: "cm-c-house" },
+                            ]}
+                        />
+                    ) : null}
+                    <HBarChart
+                        label={`Clients under ${active.name}`}
+                        rows={active.clients}
+                        keyOf={(row) => row.customerId}
+                        labelOf={(row) => `${row.customerName || row.customerId}${row.ownCompany ? " · Our company" : ""}`}
+                        amountOf={(row) => row.orderTotal}
+                        detailOf={(row) => `${shareLabel(row.share)} · ${fmtMoney(row.orderTotal)} · ${fmtQty(row.orders)} orders`}
+                        onSelect={(row) => onOpenCustomer?.(row.customerId)}
+                        clickable={(row) => !row.ownCompany}
+                        empty="No clients are saved under this name."
+                    />
                 </article>
             ) : report.available ? <p className="cm-note">Open a name to see the clients under that salesperson or created-by column.</p> : null}
         </section>
