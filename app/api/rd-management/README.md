@@ -31,6 +31,16 @@ Content-Type: application/json
 { "email": "johnpaulpolendey22@gmail.com", "password": "…" }
 ```
 
+KelinConnect mobile (no second password) — email must already exist as an
+**active** row in `rd_users` (R&D Admin grants access on the web app):
+
+```http
+POST /api/rd-management/auth_kelin_exchange
+Content-Type: application/json
+
+{ "email": "user@company.com" }
+```
+
 Then send `Authorization: Bearer <token>` (or `X-RD-Session: <token>`).
 
 ## Actions
@@ -39,6 +49,7 @@ Then send `Authorization: Bearer <token>` (or `X-RD-Session: <token>`).
 |---|---|---|
 | `health` | GET/POST | public |
 | `auth_login` | POST | public |
+| `auth_kelin_exchange` | POST | public; aliases `auth_from_kelin`, `auth_kelin` |
 | `auth_logout` | POST | session |
 | `auth_me` | GET/POST | session |
 | `users_list` / `users_get` / `users_create` / `users_update` | GET/POST | create = admin |

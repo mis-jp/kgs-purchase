@@ -45,6 +45,28 @@ export function verifyPassword(plain: string, hash: string): boolean {
   }
 }
 
+async function issueSession(
+  row: RowDataPacket,
+): Promise<{ token: string; user: RdUser; expiresAt: string }> {
+  const token = randomBytes(32).toString("base64url");
+  const tokenHash = hashToken(token);
+  const id = randomUUID();
+  const expires = new Date(Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000);
+  const pool = getPool();
+
+  await pool.execute(
+    `INSERT INTO rd_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)`,
+    [id, row.id, tokenHash, expires],
+  );
+  await pool.execute(
+    `UPDATE rd_users SET last_login_at = CURRENT_TIMESTAMP(3) WHERE id = ?`,
+    [row.id],
+  );
+
+  const user = mapUser({ ...row, last_login_at: new Date() });
+  return { token, user, expiresAt: expires.toISOString() };
+}
+
 export async function login(
   emailRaw: string,
   password: string,
@@ -74,22 +96,44 @@ export async function login(
     });
   }
 
-  const token = randomBytes(32).toString("base64url");
-  const tokenHash = hashToken(token);
-  const id = randomUUID();
-  const expires = new Date(Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000);
+  return issueSession(row);
+}
 
-  await pool.execute(
-    `INSERT INTO rd_sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)`,
-    [id, row.id, tokenHash, expires],
-  );
-  await pool.execute(
-    `UPDATE rd_users SET last_login_at = CURRENT_TIMESTAMP(3) WHERE id = ?`,
-    [row.id],
-  );
+/**
+ * KelinConnect mobile bridge: match an already-signed-in KC email to an
+ * active rd_users row and issue an RD session (no second password).
+ * Does not create users — R&D Admin grants access on the web app.
+ */
+export async function loginFromKelinEmail(
+  emailRaw: string,
+): Promise<{ token: string; user: RdUser; expiresAt: string }> {
+  await ensureRdReady();
+  const email = String(emailRaw || "").trim().toLowerCase();
+  if (!email || !email.includes("@")) {
+    throw Object.assign(new Error("A valid email is required."), {
+      status: 400,
+    });
+  }
 
-  const user = mapUser({ ...row, last_login_at: new Date() });
-  return { token, user, expiresAt: expires.toISOString() };
+  const pool = getPool();
+  const [rows] = await pool.query<RowDataPacket[]>(
+    "SELECT * FROM rd_users WHERE email = ? LIMIT 1",
+    [email],
+  );
+  const row = rows[0];
+  if (!row) {
+    throw Object.assign(
+      new Error("R&D access required. Ask your R&D Admin to add you."),
+      { status: 403 },
+    );
+  }
+  if (!(row.is_active === 1 || row.is_active === true)) {
+    throw Object.assign(new Error("This R&D account is deactivated."), {
+      status: 403,
+    });
+  }
+
+  return issueSession(row);
 }
 
 export async function logout(token: string | null): Promise<void> {

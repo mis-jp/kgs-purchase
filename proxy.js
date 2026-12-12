@@ -13,6 +13,9 @@ const PUBLIC_PATHS = [
     "/api/product-directory",
     "/api/kc-web-inventory",
     "/api/flutter-kelinconnect-inventory",
+    // R&D Management uses its own auth (auth_login / auth_kelin_exchange).
+    // Allow the path at the edge; RD route handlers still enforce RD sessions.
+    "/api/rd-management",
     "/sitemap.xml",
     "/robots.txt",
 ];

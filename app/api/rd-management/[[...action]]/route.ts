@@ -1,5 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { login, logout, requireAuth, requireAdmin, resolveSession } from "../auth";
+import {
+  login,
+  loginFromKelinEmail,
+  logout,
+  requireAuth,
+  requireAdmin,
+  resolveSession,
+} from "../auth";
 import { fail, ok, readJson, getSessionToken, withCors } from "../http";
 import { ensureRdReady } from "../schema";
 import { rdDatabaseName } from "../db";
@@ -178,6 +185,17 @@ export async function POST(req: NextRequest, ctx: Ctx) {
       const result = await login(
         String(body.email || body.username || ""),
         String(body.password || ""),
+      );
+      return withCors(ok(result));
+    }
+
+    if (
+      key === "auth_kelin_exchange" ||
+      key === "auth_from_kelin" ||
+      key === "auth_kelin"
+    ) {
+      const result = await loginFromKelinEmail(
+        String(body.email || body.Email || body.EMAIL || ""),
       );
       return withCors(ok(result));
     }
