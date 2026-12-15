@@ -202,9 +202,15 @@ export async function POST(req: NextRequest, ctx: Ctx) {
         body.Email ??
         body.EMAIL ??
         "";
-      const result = Array.isArray(emails)
-        ? await loginFromKelinEmails(emails)
-        : await loginFromKelinEmail(String(emails || ""));
+      const employeeIds =
+        body.employeeIds ??
+        body.employeeId ??
+        body.EMPLOYEEID ??
+        body.loginid ??
+        body.LOGINID ??
+        body.loginId ??
+        "";
+      const result = await loginFromKelinEmails(emails, employeeIds);
       return withCors(ok(result));
     }
 

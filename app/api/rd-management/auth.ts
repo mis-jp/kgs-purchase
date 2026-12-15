@@ -140,8 +140,39 @@ export async function loginFromKelinEmail(
  * Try several KelinConnect emails; prefer an active ADMIN match.
  * Additive helper for mobile accounts that expose more than one email field.
  */
+export async function loginFromKelinEmployeeId(
+  employeeIdRaw: string,
+): Promise<{ token: string; user: RdUser; expiresAt: string }> {
+  await ensureRdReady();
+  const employeeId = String(employeeIdRaw || "").trim().toUpperCase();
+  if (!employeeId) {
+    throw Object.assign(new Error("A valid employee ID is required."), {
+      status: 400,
+    });
+  }
+  const pool = getPool();
+  const [rows] = await pool.query<RowDataPacket[]>(
+    "SELECT * FROM rd_users WHERE UPPER(TRIM(employee_id)) = ? LIMIT 1",
+    [employeeId],
+  );
+  const row = rows[0];
+  if (!row) {
+    throw Object.assign(
+      new Error("R&D access required. Ask your R&D Admin to add you."),
+      { status: 403 },
+    );
+  }
+  if (!(row.is_active === 1 || row.is_active === true)) {
+    throw Object.assign(new Error("This R&D account is deactivated."), {
+      status: 403,
+    });
+  }
+  return issueSession(row);
+}
+
 export async function loginFromKelinEmails(
   emailsRaw: unknown,
+  employeeIdsRaw?: unknown,
 ): Promise<{ token: string; user: RdUser; expiresAt: string }> {
   const list: string[] = [];
   const seen = new Set<string>();
@@ -160,8 +191,22 @@ export async function loginFromKelinEmails(
     push(emailsRaw);
   }
 
-  if (!list.length) {
-    throw Object.assign(new Error("A valid email is required."), {
+  const employeeIds: string[] = [];
+  const seenIds = new Set<string>();
+  const pushId = (value: unknown) => {
+    const id = String(value || "").trim().toUpperCase();
+    if (!id || seenIds.has(id)) return;
+    seenIds.add(id);
+    employeeIds.push(id);
+  };
+  if (Array.isArray(employeeIdsRaw)) {
+    for (const item of employeeIdsRaw) pushId(item);
+  } else if (employeeIdsRaw != null) {
+    pushId(employeeIdsRaw);
+  }
+
+  if (!list.length && !employeeIds.length) {
+    throw Object.assign(new Error("A valid email or employee ID is required."), {
       status: 400,
     });
   }
@@ -176,6 +221,18 @@ export async function loginFromKelinEmails(
   for (const email of list) {
     try {
       const session = await loginFromKelinEmail(email);
+      if (session.user.role === "ADMIN") return session;
+      bestEmployee ??= session;
+    } catch (err) {
+      lastDenied = err instanceof Error ? err : new Error(String(err));
+      const status = (err as { status?: number })?.status;
+      if (status !== 403 && status !== 404) throw err;
+    }
+  }
+
+  for (const employeeId of employeeIds) {
+    try {
+      const session = await loginFromKelinEmployeeId(employeeId);
       if (session.user.role === "ADMIN") return session;
       bestEmployee ??= session;
     } catch (err) {
