@@ -71,6 +71,7 @@ export async function POST(request) {
         if (lines.length === 0 && previousLines > 0) {
             await MySqlService.touchCustomerProductMonth(year, month);
             clearCustomerMonitoringYear(year);
+            await MySqlService.clearCustomerMonitoringReadCache(year);
             return NextResponse.json({
                 month: monthKey,
                 changed: false,
@@ -84,6 +85,7 @@ export async function POST(request) {
         if (!failed.length && previous && previous.fingerprint === fingerprint) {
             await MySqlService.touchCustomerProductMonth(year, month);
             clearCustomerMonitoringYear(year);
+            await MySqlService.clearCustomerMonitoringReadCache(year);
             return NextResponse.json({
                 month: monthKey,
                 changed: false,
@@ -105,6 +107,7 @@ export async function POST(request) {
             return date >= startDate && date <= endDate && line.invoiceRef;
         }).map((line) => `${line.orderType}|${line.invoiceRef}`));
         clearCustomerMonitoringYear(year);
+        await MySqlService.clearCustomerMonitoringReadCache(year);
         return NextResponse.json({
             month: monthKey,
             changed: true,

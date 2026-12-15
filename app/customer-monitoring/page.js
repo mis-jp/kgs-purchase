@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { fetchWithAuth } from "@/lib/api-client";
 import PaginationBar from "@/components/PaginationBar";
-import { customerMonitoringYears, isOwnBranchCustomer, orderTypeKind, orderTypeLabel } from "@/lib/customer-monitoring";
+import { customerMonitoringYears, isOwnBranchCustomer, orderTypeKind, orderTypeLabel, unpackBoard } from "@/lib/customer-monitoring";
 import { buildBookBrief, buildCustomerAnalysis, buildCustomerProfile, buildPeopleReport, customerIsQuiet } from "@/lib/customer-analysis";
 import { buildMachineCoverage } from "@/lib/machines";
 import { buildSupplyGap, summarizeSupplies } from "@/lib/supply-gap";
@@ -13,6 +13,7 @@ import PickerModal from "@/components/customer-monitoring/PickerModal";
 import AnalysisBoard from "@/components/customer-monitoring/AnalysisBoard";
 import BookBrief from "@/components/customer-monitoring/BookBrief";
 import GapBoard from "@/components/customer-monitoring/GapBoard";
+import { CloseIcon } from "@/components/customer-monitoring/FamilyMark";
 import MachineBoard from "@/components/customer-monitoring/MachineBoard";
 import PeopleBoard from "@/components/customer-monitoring/PeopleBoard";
 import SalespersonBoard from "@/components/customer-monitoring/SalespersonBoard";
@@ -142,7 +143,9 @@ export default function CustomerMonitoringPage() {
     const [selectedTypes, setSelectedTypes] = useState([]);
     const [typeOpen, setTypeOpen] = useState(false);
     const [typeQuery, setTypeQuery] = useState("");
+    const [filtersReady, setFiltersReady] = useState(false);
     const [loading, setLoading] = useState(true);
+    const [peopleClients, setPeopleClients] = useState(null);
     const [error, setError] = useState("");
     const [payload, setPayload] = useState(null);
     const [ordersState, setOrdersState] = useState({ rows: [], total: 0, loading: false });
@@ -162,6 +165,11 @@ export default function CustomerMonitoringPage() {
     const [suppliesReady, setSuppliesReady] = useState(false);
     const [supplyWarning, setSupplyWarning] = useState("");
     const filterKey = `${year}|${selected.join(",")}|${selectedMonths.join(",")}|${selectedClasses.join("|")}|${selectedTypes.join("|")}`;
+    const [boardKey, setBoardKey] = useState(filterKey);
+    if (filtersReady && boardKey !== filterKey) {
+        setBoardKey(filterKey);
+        setLoading(true);
+    }
     const urlReady = useRef(false);
 
     useEffect(() => {
@@ -185,6 +193,7 @@ export default function CustomerMonitoringPage() {
             setDetail({ kind: "customer", row: { customerId } });
         }
         urlReady.current = false;
+        setFiltersReady(true);
     }, []);
 
     useEffect(() => {
@@ -210,6 +219,7 @@ export default function CustomerMonitoringPage() {
     }, [year, tab, analysisPage, selected, selectedMonths, selectedClasses, selectedTypes, quietDays, focusId, detail]);
 
     useEffect(() => {
+        if (!filtersReady) return undefined;
         const controller = new AbortController();
         const params = new URLSearchParams({ year: String(year), view: "board" });
         if (selected.length) params.set("branch", selected.join(","));
@@ -222,7 +232,7 @@ export default function CustomerMonitoringPage() {
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok) throw new Error(data.message || "Could not load the Customer Product Report.");
                 if (controller.signal.aborted) return;
-                setPayload(data);
+                setPayload(unpackBoard(data));
                 setError("");
                 setLoading(false);
             })
@@ -232,7 +242,7 @@ export default function CustomerMonitoringPage() {
                 setLoading(false);
             });
         return () => controller.abort();
-    }, [filterKey, year, selected, selectedMonths]);
+    }, [filtersReady, filterKey, year, selected, selectedMonths]);
 
     const earlierYears = years.filter((item) => item < year);
     const activeCompareYears = (pickedCompareYears ?? (earlierYears[0] ? [earlierYears[0]] : []))
@@ -244,6 +254,7 @@ export default function CustomerMonitoringPage() {
     }, [year]);
 
     useEffect(() => {
+        if (!filtersReady || loading) return undefined;
         if ((!figure && tab !== "analysis" && tab !== "summary") || !activeCompareYears.length || yearCompare.key === compareKey) return undefined;
         const controller = new AbortController();
         const params = new URLSearchParams({ year: String(year), view: "compare", against: activeCompareYears.join(",") });
@@ -263,7 +274,7 @@ export default function CustomerMonitoringPage() {
                 setYearCompare({ key: compareKey, value: [] });
             });
         return () => controller.abort();
-    }, [figure, tab, compareKey, yearCompare.key]);
+    }, [filtersReady, loading, figure, tab, compareKey, yearCompare.key]);
 
     useEffect(() => {
         const timer = setTimeout(() => setOrderQuery(query.trim()), 250);
@@ -271,7 +282,7 @@ export default function CustomerMonitoringPage() {
     }, [query]);
 
     useEffect(() => {
-        if (tab !== "orders") return undefined;
+        if (!filtersReady || tab !== "orders") return undefined;
         const controller = new AbortController();
         const params = new URLSearchParams({
             year: String(year),
@@ -298,7 +309,7 @@ export default function CustomerMonitoringPage() {
                 setError(err.message || "Could not load orders.");
             });
         return () => controller.abort();
-    }, [tab, year, selected, selectedMonths, selectedClasses, selectedTypes, page, orderQuery]);
+    }, [filtersReady, tab, year, selected, selectedMonths, selectedClasses, selectedTypes, page, orderQuery]);
 
     useEffect(() => {
         let cancel = false;
@@ -314,6 +325,10 @@ export default function CustomerMonitoringPage() {
     }, []);
 
     useEffect(() => {
+        if (!filtersReady || loading) {
+            setLinesReady(false);
+            return undefined;
+        }
         const controller = new AbortController();
         setLinesReady(false);
         setLinesFailed(false);
@@ -333,9 +348,13 @@ export default function CustomerMonitoringPage() {
                 setLinesReady(true);
             });
         return () => controller.abort();
-    }, [year]);
+    }, [filtersReady, loading, year]);
 
     useEffect(() => {
+        if (!filtersReady || loading || (!linesReady && !linesFailed)) {
+            setSuppliesReady(false);
+            return undefined;
+        }
         const controller = new AbortController();
         setSuppliesReady(false);
         setSupplyWarning("");
@@ -354,7 +373,7 @@ export default function CustomerMonitoringPage() {
                 setSuppliesReady(true);
             });
         return () => controller.abort();
-    }, [year]);
+    }, [filtersReady, loading, linesReady, linesFailed, year]);
 
     const customers = useMemo(() => payload?.customers || [], [payload]);
     const accountStatuses = useMemo(() => {
@@ -501,10 +520,10 @@ export default function CustomerMonitoringPage() {
     const people = useMemo(() => buildPeopleReport({
         salespeople: payload?.salespeople || [],
         creators: payload?.creators || [],
-        salespersonClients: payload?.salespersonClients || [],
-        creatorClients: payload?.creatorClients || [],
+        salespersonClients: peopleClients?.salespersonClients || payload?.salespersonClients || [],
+        creatorClients: peopleClients?.creatorClients || payload?.creatorClients || [],
         coverage: payload?.peopleCoverage || null,
-    }), [payload]);
+    }), [payload, peopleClients]);
 
     const monthChoices = MONTHS.map((label, index) => ({ id: String(index + 1).padStart(2, "0"), label }));
     const monthLabel = selectionLabelFor(
@@ -553,6 +572,36 @@ export default function CustomerMonitoringPage() {
         : 0;
     const metrics = selectionMatches ? (payload?.metrics || {}) : {};
     const ready = selectionMatches && !loading;
+    const needPeople = tab === "salesperson" || figure === "people" || (tab === "analysis" && analysisPage === "people");
+
+    useEffect(() => {
+        setPeopleClients(null);
+    }, [filterKey]);
+
+    useEffect(() => {
+        if (!filtersReady || !ready || !needPeople) return undefined;
+        const controller = new AbortController();
+        const params = new URLSearchParams({ year: String(year), view: "people" });
+        if (selected.length) params.set("branch", selected.join(","));
+        if (selectedMonths.length) params.set("months", selectedMonths.join(","));
+        if (selectedClasses.length) params.set("itemClass", selectedClasses.join(","));
+        if (selectedTypes.length) params.set("orderType", selectedTypes.join(","));
+        fetchWithAuth(`/api/customer-monitoring?${params}`, { signal: controller.signal })
+            .then(async (res) => {
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.message || "Could not load salesperson clients.");
+                if (controller.signal.aborted) return;
+                setPeopleClients({
+                    salespersonClients: data.salespersonClients || [],
+                    creatorClients: data.creatorClients || [],
+                });
+            })
+            .catch((err) => {
+                if (controller.signal.aborted || err?.name === "AbortError") return;
+                setPeopleClients({ salespersonClients: [], creatorClients: [] });
+            });
+        return () => controller.abort();
+    }, [filtersReady, ready, needPeople, filterKey, year, selected, selectedMonths, selectedClasses, selectedTypes]);
     const pageRows = sortedCustomers.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
     const showWork = ready && (tab === "machines" || metrics.orders > 0);
     const shownCustomers = ready ? customers : [];
@@ -1593,6 +1642,8 @@ export default function CustomerMonitoringPage() {
                 ) : null}
 
                 {showWork && tab === "salesperson" ? (
+                    <>
+                    {peopleClients == null ? <p className="cm-note">Loading each salesperson’s clients…</p> : null}
                     <SalespersonBoard
                         report={people}
                         year={year}
@@ -1601,6 +1652,7 @@ export default function CustomerMonitoringPage() {
                         fmtQty={fmtQty}
                         onOpenCustomer={openCustomer}
                     />
+                    </>
                 ) : null}
 
                 {showWork && tab === "orders" ? (
@@ -1656,7 +1708,7 @@ export default function CustomerMonitoringPage() {
                                     <strong>More figures</strong>
                                     <p>Credits, discount, salesperson, created by, item classes, and earlier years for this selection. The filters stay on.</p>
                                 </div>
-                                <button type="button" className="cm-modal-close" onClick={() => setFigure("")} aria-label="Close figures">×</button>
+                                <button type="button" className="cm-modal-close" onClick={() => setFigure("")} aria-label="Close figures"><CloseIcon /></button>
                             </header>
                             <SelectionInsights
                                 topic={figure}
@@ -1694,7 +1746,7 @@ export default function CustomerMonitoringPage() {
                                     <strong>More filters</strong>
                                     <p>These narrow the customer list. They do not change the summary totals.</p>
                                 </div>
-                                <button type="button" className="cm-modal-close" onClick={() => setMoreFilters(false)} aria-label="Close filters">×</button>
+                                <button type="button" className="cm-modal-close" onClick={() => setMoreFilters(false)} aria-label="Close filters"><CloseIcon /></button>
                             </header>
                             <div className="cm-filter-row is-stack">
                                 {latestMonthLabel ? (
@@ -1796,7 +1848,7 @@ export default function CustomerMonitoringPage() {
                                 <strong>{detail.kind === "order" ? detail.row.orderNbr : (detail.row.customerName || detail.row.customerId)}</strong>
                                 <p>{detail.kind === "order" ? `${orderTypeLabel(detail.order?.orderType || detail.row.orderType)} · ${sourceText}` : `${sourceText}${(detail.row.orderTypes || []).length ? ` · ${(detail.row.orderTypes || []).map(orderTypeLabel).join(", ")}` : ""}`}</p>
                             </div>
-                            <button type="button" className="cm-modal-close" onClick={() => setDetail(null)} aria-label="Close details">×</button>
+                            <button type="button" className="cm-modal-close" onClick={() => setDetail(null)} aria-label="Close details"><CloseIcon /></button>
                         </header>
                         {detailLoading ? <p className="cm-note">Loading…</p> : null}
                         {detailError ? <p className="cm-error">{detailError}</p> : null}

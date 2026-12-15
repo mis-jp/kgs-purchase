@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { CloseIcon } from "@/components/customer-monitoring/FamilyMark";
 
 export default function PickerModal({
     value,
@@ -68,7 +69,7 @@ export default function PickerModal({
                                 <strong>{title || value}</strong>
                                 {hint ? <p>{hint}</p> : <p>{value}</p>}
                             </div>
-                            <button type="button" className="cm-modal-close" onClick={close} aria-label="Close">×</button>
+                            <button type="button" className="cm-modal-close" onClick={close} aria-label="Close"><CloseIcon /></button>
                         </header>
                         {onQuery ? (
                             <label className="cm-menu-search">

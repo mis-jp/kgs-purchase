@@ -135,6 +135,17 @@ async function ensureTables() {
             PRIMARY KEY (sync_year, sync_month)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
+    await pool.query(`
+        CREATE TABLE IF NOT EXISTS cm_read_cache (
+            cache_hash CHAR(40) NOT NULL,
+            sync_year SMALLINT NOT NULL,
+            fingerprint CHAR(40) NOT NULL,
+            payload MEDIUMTEXT NOT NULL,
+            saved_at DATETIME NOT NULL,
+            PRIMARY KEY (cache_hash),
+            KEY idx_cm_read_cache_year (sync_year)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
 }
 
 function valuesFor(line, importedAt) {
@@ -210,6 +221,7 @@ async function importFile(source) {
             })]
         );
     }
+    await pool.query(`DELETE FROM cm_read_cache WHERE sync_year = ?`, [year]);
     console.log(`  ${year}: done, ${total.toLocaleString("en-US")} product rows`);
     return { year, file: path.basename(stored), rows: total };
 }

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { MySqlService } from "@/services/mysql";
-import { QUIET_AFTER_DAYS, buildCustomerMonitoring, comparisonYears, customerMonitoringYears, isOwnBranchCustomer, monthsWithCoverage, orderTypeKind, parseAgainstYears, shapeDiscount, shapePeople, shapePeopleClients, shapePeopleCoverage, shapeSalespeople, splitDocuments, yearEndDate } from "@/lib/customer-monitoring";
+import { QUIET_AFTER_DAYS, buildCustomerMonitoring, comparisonYears, customerMonitoringYears, isOwnBranchCustomer, monthsWithCoverage, orderTypeKind, packCustomer, packHouse, parseAgainstYears, shapeDiscount, shapePeople, shapePeopleClients, shapePeopleCoverage, shapeSalespeople, splitDocuments, yearEndDate } from "@/lib/customer-monitoring";
 import { getRequestBranchAccess, hasNoBranchAccess, normalizeBranchId } from "@/lib/branch-access";
 import { WEB_SUBMODULES, parseBranchIds, parseMonthFilter } from "@/lib/mobile-monitoring";
 import { rememberCustomerMonitoringYear } from "@/lib/customer-monitoring-cache";
@@ -8,7 +8,7 @@ import { rememberCustomerMonitoringYear } from "@/lib/customer-monitoring-cache"
 export const dynamic = "force-dynamic";
 
 const NO_STORE = { headers: { "Cache-Control": "no-store" } };
-const VIEWS = new Set(["board", "orders", "customer", "full", "compare"]);
+const VIEWS = new Set(["board", "orders", "customer", "full", "compare", "people"]);
 
 function restrictOrders(orders, access) {
     if (access?.allBranches) return orders;
@@ -330,6 +330,21 @@ export async function GET(request) {
         }
 
         const accessKey = access?.allBranches ? "*" : (access?.branchIds || []).map(normalizeBranchId).sort().join(",");
+        if (view === "people") {
+            const clients = await MySqlService.getCustomerMonitoringPeopleClients({
+                year,
+                branchIds: branch,
+                months: monthKeys,
+                allowedBranchIds,
+                itemClasses,
+                orderTypes,
+            });
+            return NextResponse.json({
+                view: "people",
+                salespersonClients: shapePeopleClients(clients.salespersonClients),
+                creatorClients: shapePeopleClients(clients.creatorClients),
+            }, NO_STORE);
+        }
         if (view === "compare") {
             const earlier = comparisonYears(year, now);
             const priorYears = parseAgainstYears(searchParams.get("against"), earlier);
@@ -364,7 +379,7 @@ export async function GET(request) {
 
         const board = await rememberCustomerMonitoringYear(
             `${year}:board:buyers:${accessKey}:${branch.join(",")}:${monthKeys.join(",")}:${itemClasses.join("|")}:${orderTypes.join("|")}`,
-            () => MySqlService.getCustomerMonitoringBoard({ year, branchIds: branch, months: monthKeys, allowedBranchIds, itemClasses, orderTypes })
+            () => MySqlService.getCustomerMonitoringBoard({ year, branchIds: branch, months: monthKeys, allowedBranchIds, itemClasses, orderTypes, includeClients: false })
         );
         const decorated = decorateCustomers(board.customers, asOf);
         const customers = decorated.filter((row) => !isOwnBranchCustomer(row));
@@ -380,18 +395,11 @@ export async function GET(request) {
         const syncedAt = coverage.reduce((latest, row) => (row.syncedAt > latest ? row.syncedAt : latest), "");
         return NextResponse.json({
             view: "board",
-            customers,
+            customersPacked: 1,
+            customers: customers.map(packCustomer),
             houseAccounts: decorated
                 .filter((row) => isOwnBranchCustomer(row))
-                .map((row) => ({
-                    customerId: row.customerId,
-                    customerName: row.customerName,
-                    orders: row.orders,
-                    orderTotal: row.orderTotal,
-                    lastOrderDate: row.lastOrderDate,
-                    salespeople: row.salespeople || "",
-                    createdBy: row.createdBy || "",
-                })),
+                .map(packHouse),
             metrics: {
                 orders: sales.orders,
                 orderTotal: sales.orderTotal,
@@ -402,8 +410,8 @@ export async function GET(request) {
             },
             salespeople: shapeSalespeople(board.salespeople),
             creators: shapePeople(board.creators, "createdBy"),
-            salespersonClients: shapePeopleClients(board.salespersonClients),
-            creatorClients: shapePeopleClients(board.creatorClients),
+            salespersonClients: board.salespersonClients?.length ? shapePeopleClients(board.salespersonClients) : [],
+            creatorClients: board.creatorClients?.length ? shapePeopleClients(board.creatorClients) : [],
             peopleCoverage: shapePeopleCoverage(board.peopleCoverage),
             discount: shapeDiscount(board.discount),
             compare: null,
