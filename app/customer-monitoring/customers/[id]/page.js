@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import { fetchWithAuth } from "@/lib/api-client";
 import CustomerProfile from "@/components/customer-monitoring/CustomerProfile";
+import { CloseIcon } from "@/components/customer-monitoring/FamilyMark";
 import { buildCustomerProfile } from "@/lib/customer-analysis";
 import { orderTypeLabel } from "@/lib/customer-monitoring";
 import "@/styles/dashboard.css";
@@ -170,7 +171,7 @@ function CustomerDetailPage() {
                                     <strong>{detail.row.orderNbr}</strong>
                                     <p>{orderTypeLabel(detail.order?.orderType || detail.row.orderType)}</p>
                                 </div>
-                                <button type="button" className="cm-modal-close" onClick={() => setDetail(null)} aria-label="Close invoice">×</button>
+                                <button type="button" className="cm-modal-close" onClick={() => setDetail(null)} aria-label="Close invoice"><CloseIcon /></button>
                             </header>
                             {detailLoading ? <p className="cm-note">Loading…</p> : null}
                             {detailError ? <p className="cm-error">{detailError}</p> : null}

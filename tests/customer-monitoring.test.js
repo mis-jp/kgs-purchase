@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCustomerMonitoring, QUIET_AFTER_DAYS, branchFromSalesOrderNumber, comparisonYears, isOwnBranchCustomer, monthsWithCoverage, parseAgainstYears, parseQuietDays, shapePeople, shapePeopleClients, shapePeopleCoverage, splitDocuments } from "../lib/customer-monitoring.js";
+import { buildCustomerMonitoring, QUIET_AFTER_DAYS, branchFromSalesOrderNumber, comparisonYears, isOwnBranchCustomer, monthsWithCoverage, packCustomer, packHouse, parseAgainstYears, parseQuietDays, shapePeople, shapePeopleClients, shapePeopleCoverage, splitDocuments, unpackBoard, unpackCustomer } from "../lib/customer-monitoring.js";
 import { pathAllowedForUser } from "../lib/module-access.js";
 
 test("completed orders roll up by customer, type, and quiet recency", () => {
@@ -124,6 +124,38 @@ test("against accepts every earlier year the reader selects", () => {
     assert.deepEqual(parseAgainstYears("2021,2024,2024,2026", earlier), [2024, 2021]);
     assert.deepEqual(parseAgainstYears("2019", earlier), [2025]);
     assert.deepEqual(parseAgainstYears("", comparisonYears(2021, new Date("2026-06-01T00:00:00Z"))), []);
+});
+
+test("a packed customer list keeps the fields the page reads", () => {
+    const packed = packCustomer({
+        customerId: "ACME",
+        customerName: "Acme Trading",
+        orders: 2,
+        orderTotal: 1500,
+        orderedQty: 6,
+        lastOrderDate: "2023-11-02",
+        daysSinceLastOrder: 40,
+        branches: ["MNL", "CEB"],
+        orderTypes: ["SO"],
+        salespeople: "Ana",
+        createdBy: "Ben",
+        customerStatus: "Active",
+        firstOrderDate: "2023-01-15",
+    });
+    const row = unpackCustomer(packed);
+    assert.equal(row.customerId, "ACME");
+    assert.deepEqual(row.branches, ["MNL", "CEB"]);
+    assert.deepEqual(row.orderTypes, ["SO"]);
+    assert.equal(row.daysSinceLastOrder, 40);
+    assert.equal(row.salespeople, "Ana");
+    const board = unpackBoard({
+        customersPacked: 1,
+        customers: [packed],
+        houseAccounts: [packHouse({ customerId: "KELIN", customerName: "Kelin", orders: 1, orderTotal: 10, lastOrderDate: "2023-02-01", salespeople: "", createdBy: "" })],
+    });
+    assert.equal(board.customers[0].customerName, "Acme Trading");
+    assert.equal(board.houseAccounts[0].customerId, "KELIN");
+    assert.equal(JSON.stringify(packed).includes("customerName"), false);
 });
 
 test("customer monitoring is its own module", () => {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { ChevronIcon, FamilyMark, OpenCustomerIcon } from "@/components/customer-monitoring/FamilyMark";
 import PickerModal from "@/components/customer-monitoring/PickerModal";
 import { isOwnBranchCustomer } from "@/lib/customer-monitoring";
 import { buildSupplyGap } from "@/lib/supply-gap";
@@ -301,7 +302,10 @@ export default function GapBoard({
                                         <strong>{client.customerName || client.customerId}</strong>
                                         <span>{client.customerId} · {fmtQty(client.orders)} orders · last {client.lastOrderDate || "—"}</span>
                                     </div>
-                                    <button type="button" onClick={() => onOpenCustomer?.(client.customerId)}>Open customer</button>
+                                    <button type="button" className="cm-open-customer" onClick={() => onOpenCustomer?.(client.customerId)}>
+                                        <OpenCustomerIcon />
+                                        Open customer
+                                    </button>
                                 </header>
                                 <div className="cm-gap-cols">
                                     <div>
@@ -309,9 +313,12 @@ export default function GapBoard({
                                         {client.machines.length === 0 ? <p className="cm-note">No machine in this selection.</p> : (
                                             <ul className="cm-gap-bought">
                                                 {client.machines.map((machine) => (
-                                                    <li key={machine.inventoryId}>
-                                                        <b>{machine.name || machine.inventoryId}</b>
-                                                        <span>{machine.family} · {fmtQty(machine.qty)} · {fmtMoney(machine.amount)}</span>
+                                                    <li key={machine.inventoryId} className="cm-gap-machine">
+                                                        <FamilyMark family={machine.family} compact />
+                                                        <div>
+                                                            <b>{machine.name || machine.inventoryId}</b>
+                                                            <span>{machine.family} · {fmtQty(machine.qty)} · {fmtMoney(machine.amount)}</span>
+                                                        </div>
                                                     </li>
                                                 ))}
                                             </ul>
@@ -337,8 +344,13 @@ export default function GapBoard({
                                         {client.missingFamilies.length === 0 ? <p className="cm-note">They have bought every family on the equipment list.</p> : (
                                             <div className="cm-gap-families">
                                                 {client.missingFamilies.map((group) => (
-                                                    <details key={group.family}>
-                                                        <summary>{group.family} · {fmtQty(group.count)}</summary>
+                                                    <details key={group.family} className="cm-gap-family">
+                                                        <summary>
+                                                            <FamilyMark family={group.family} compact />
+                                                            <span>{group.family}</span>
+                                                            <em>{fmtQty(group.count)}</em>
+                                                            <ChevronIcon />
+                                                        </summary>
                                                         <p>{group.sample.join(", ")}</p>
                                                     </details>
                                                 ))}
@@ -363,9 +375,12 @@ export default function GapBoard({
                     {machines.slice(0, limit).map((machine) => (
                         <section key={machine.inventoryId} className="cm-gap-card">
                             <header>
-                                <div>
-                                    <strong>{machine.name}</strong>
-                                    <span>{machine.family} · {fmtQty(machine.owners.length)} clients · {fmtMoney(machine.amount)}</span>
+                                <div className="cm-gap-title">
+                                    <FamilyMark family={machine.family} compact />
+                                    <div>
+                                        <strong>{machine.name}</strong>
+                                        <span>{machine.family} · {fmtQty(machine.owners.length)} clients · {fmtMoney(machine.amount)}</span>
+                                    </div>
                                 </div>
                             </header>
                             <ul className="cm-gap-owners">

@@ -47,6 +47,12 @@ import { findVendorRenames } from "@/lib/vendor-sync.js";
 import { isCatalogMachine, MACHINE_CLASS_FAMILY } from "@/lib/machines.js";
 import { SUPPLY_ITEM_CLASSES } from "@/lib/supply-gap.js";
 import {
+    clearCustomerMonitoringYear,
+    customerMonitoringCacheHash,
+    customerMonitoringCacheParts,
+    singleFlight,
+} from "@/lib/customer-monitoring-cache.js";
+import {
     classifyProductLine,
     isSupplyClass,
     itemClassCode,
@@ -3072,6 +3078,17 @@ export const MySqlService = {
                 PRIMARY KEY (sync_year, sync_month)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
         `);
+        await purchasePool.query(`
+            CREATE TABLE IF NOT EXISTS cm_read_cache (
+                cache_hash CHAR(40) NOT NULL,
+                sync_year SMALLINT NOT NULL,
+                fingerprint CHAR(40) NOT NULL,
+                payload MEDIUMTEXT NOT NULL,
+                saved_at DATETIME NOT NULL,
+                PRIMARY KEY (cache_hash),
+                KEY idx_cm_read_cache_year (sync_year)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        `);
         MySqlService._customerMonitoringReady = true;
         return true;
     },
@@ -3178,6 +3195,8 @@ export const MySqlService = {
                 [year, month, orderRows.length, lineRows.length, now]
             );
             await connection.commit();
+            clearCustomerMonitoringYear(year);
+            await this.clearCustomerMonitoringReadCache(year);
             return { orders: orderRows.length, lines: lineRows.length, syncedAt: now.toISOString() };
         } catch (err) {
             await connection.rollback();
@@ -3230,6 +3249,12 @@ export const MySqlService = {
     },
 
     async getCustomerMonitoringMachineLines(year, month = null) {
+        return this.withCustomerMonitoringCache(year, "machine-lines", { month: month == null ? 0 : Number(month) }, () => (
+            this.loadCustomerMonitoringMachineLines(year, month)
+        ));
+    },
+
+    async loadCustomerMonitoringMachineLines(year, month = null) {
         await this.ensureCustomerMonitoringTables();
         if (await this.customerProductYearReady(year)) return this.getCustomerProductMachineLines(year, month);
         const start = month ? `${year}-${String(month).padStart(2, "0")}-01` : `${year}-01-01`;
@@ -3253,6 +3278,10 @@ export const MySqlService = {
 
     /** Ink, film, parts, and the other supplies that follow a machine, grouped per customer. */
     async getCustomerSupplyPurchases(year) {
+        return this.withCustomerMonitoringCache(year, "supplies", {}, () => this.loadCustomerSupplyPurchases(year));
+    },
+
+    async loadCustomerSupplyPurchases(year) {
         await this.ensureCustomerMonitoringTables();
         if (await this.customerProductYearReady(year)) return this.getCustomerProductSupplies(year);
         const classes = SUPPLY_ITEM_CLASSES;
@@ -3499,6 +3528,12 @@ export const MySqlService = {
                 );
             }
             await connection.commit();
+            const startYear = Number(String(startDate).slice(0, 4));
+            const endYear = Number(String(endDate).slice(0, 4));
+            for (let savedYear = startYear; savedYear <= endYear; savedYear += 1) {
+                clearCustomerMonitoringYear(savedYear);
+                await this.clearCustomerMonitoringReadCache(savedYear);
+            }
             return { lines: rows.length, syncedAt: now.toISOString() };
         } catch (err) {
             await connection.rollback();
@@ -3508,7 +3543,106 @@ export const MySqlService = {
         }
     },
 
-    async getCustomerProductBoard({ year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [] }) {
+    async customerMonitoringFingerprint(year) {
+        await this.ensureCustomerMonitoringTables();
+        const [[product]] = await purchasePool.query(
+            `SELECT COUNT(*) AS months,
+                    COALESCE(SUM(line_count), 0) AS lines,
+                    COALESCE(SUM(invoice_count), 0) AS invoices,
+                    COALESCE(DATE_FORMAT(MAX(checked_at), '%Y-%m-%dT%H:%i:%s'), '') AS checked
+             FROM cm_product_months WHERE sync_year = ?`,
+            [year]
+        );
+        const [[sync]] = await purchasePool.query(
+            `SELECT COUNT(*) AS months,
+                    COALESCE(SUM(order_count), 0) AS orders,
+                    COALESCE(SUM(line_count), 0) AS lines,
+                    COALESCE(DATE_FORMAT(MAX(synced_at), '%Y-%m-%dT%H:%i:%s'), '') AS synced
+             FROM cm_sync_months WHERE sync_year = ? AND error_message IS NULL`,
+            [year]
+        );
+        const raw = `p:${product?.months}:${product?.lines}:${product?.invoices}:${product?.checked}|s:${sync?.months}:${sync?.orders}:${sync?.lines}:${sync?.synced}`;
+        return customerMonitoringCacheHash("fingerprint", year, raw);
+    },
+
+    async clearCustomerMonitoringReadCache(year) {
+        try {
+            await this.ensureCustomerMonitoringTables();
+            await purchasePool.query(`DELETE FROM cm_read_cache WHERE sync_year = ?`, [year]);
+        } catch (err) {
+            console.warn("[Customer Monitoring cache] clear", err.message);
+        }
+    },
+
+    async readCustomerMonitoringCache(cacheHash, fingerprint) {
+        try {
+            const [rows] = await purchasePool.query(
+                `SELECT payload FROM cm_read_cache WHERE cache_hash = ? AND fingerprint = ?`,
+                [cacheHash, fingerprint]
+            );
+            if (!rows[0]?.payload) return null;
+            return JSON.parse(rows[0].payload);
+        } catch (err) {
+            console.warn("[Customer Monitoring cache] read", err.message);
+            return null;
+        }
+    },
+
+    async writeCustomerMonitoringCache(cacheHash, year, fingerprint, value) {
+        try {
+            const payload = JSON.stringify(value);
+            if (!payload || payload.length > 12_000_000) return;
+            await purchasePool.query(
+                `INSERT INTO cm_read_cache (cache_hash, sync_year, fingerprint, payload, saved_at)
+                 VALUES (?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE fingerprint = VALUES(fingerprint), payload = VALUES(payload), saved_at = VALUES(saved_at)`,
+                [cacheHash, year, fingerprint, payload, new Date()]
+            );
+        } catch (err) {
+            console.warn("[Customer Monitoring cache] write", err.message);
+        }
+    },
+
+    /** Serves a saved rollup when the year's saved months have not changed. */
+    async withCustomerMonitoringCache(year, kind, parts, loader) {
+        await this.ensureCustomerMonitoringTables();
+        const fingerprint = await this.customerMonitoringFingerprint(year);
+        const cacheHash = customerMonitoringCacheHash(kind, year, parts);
+        const flightKey = `${cacheHash}:${fingerprint}`;
+        return singleFlight(flightKey, async () => {
+            const cached = await this.readCustomerMonitoringCache(cacheHash, fingerprint);
+            if (cached) return cached;
+            const value = await loader();
+            await this.writeCustomerMonitoringCache(cacheHash, year, fingerprint, value);
+            return value;
+        });
+    },
+
+    async getCustomerMonitoringPeopleClients({ year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [] }) {
+        const parts = customerMonitoringCacheParts({ branchIds, months, allowedBranchIds, itemClasses, orderTypes });
+        return this.withCustomerMonitoringCache(year, "people", parts, async () => {
+            await this.ensureCustomerMonitoringTables();
+            if (!(await this.customerProductYearReady(year))) {
+                return { salespersonClients: [], creatorClients: [] };
+            }
+            const filtered = this.productLineScope({ year, branchIds, months, allowedBranchIds, itemClasses, orderTypes });
+            const personClientsSql = (column) => `SELECT MAX(TRIM(p.${column})) AS person,
+                UPPER(TRIM(p.customer_key)) AS customerId,
+                MAX(p.customer_name) AS customerName,
+                COUNT(DISTINCT CONCAT(p.order_type, '|', p.invoice_ref)) AS orders,
+                SUM(p.line_total) AS orderTotal
+             FROM cm_product_lines p
+             WHERE ${filtered.where} AND TRIM(COALESCE(p.${column}, '')) <> ''
+             GROUP BY UPPER(TRIM(p.${column})), UPPER(TRIM(p.customer_key))`;
+            const [salespersonClients, creatorClients] = await Promise.all([
+                purchasePool.query(personClientsSql("salesperson"), filtered.params).then((result) => result[0]),
+                purchasePool.query(personClientsSql("created_by"), filtered.params).then((result) => result[0]),
+            ]);
+            return { salespersonClients, creatorClients };
+        });
+    },
+
+    async getCustomerProductBoard({ year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [], includeClients = true }) {
         await this.ensureCustomerMonitoringTables();
         const filtered = this.productLineScope({ year, branchIds, months, allowedBranchIds, itemClasses, orderTypes });
         const open = this.productLineScope({ year, allowedBranchIds });
@@ -3578,12 +3712,18 @@ export const MySqlService = {
              FROM cm_product_lines p
              WHERE ${filtered.where}
              GROUP BY p.order_type`;
+        const sameScope = (left, right) => left.where === right.where && JSON.stringify(left.params) === JSON.stringify(right.params);
+        const openMatches = sameScope(open, filtered);
+        const typeMatches = sameScope(typeScope, filtered);
+        const branchFiltered = purchasePool.query(branchSql(filtered), filtered.params).then((result) => result[0]);
+        const monthFiltered = purchasePool.query(monthSql(filtered), filtered.params).then((result) => result[0]);
+        const documentsQuery = purchasePool.query(documentSql, filtered.params).then((result) => result[0]);
         const [customers, branches, branchTotals, monthRows, yearMonths, coverage, itemClassRows, orderTypeRows, salespeople, discountRows, documents, creators, coverageRows, salespersonClients, creatorClients] = await Promise.all([
             purchasePool.query(customerSql, filtered.params).then((result) => result[0]),
-            purchasePool.query(branchSql(open), open.params).then((result) => result[0]),
-            purchasePool.query(branchSql(filtered), filtered.params).then((result) => result[0]),
-            purchasePool.query(monthSql(filtered), filtered.params).then((result) => result[0]),
-            purchasePool.query(monthSql(open), open.params).then((result) => result[0]),
+            openMatches ? branchFiltered : purchasePool.query(branchSql(open), open.params).then((result) => result[0]),
+            branchFiltered,
+            monthFiltered,
+            openMatches ? monthFiltered : purchasePool.query(monthSql(open), open.params).then((result) => result[0]),
             purchasePool.query(
                 `SELECT sync_month AS month, invoice_count AS orders, line_count AS lineCount,
                         DATE_FORMAT(checked_at, '%Y-%m-%dT%H:%i:%s') AS syncedAt
@@ -3600,19 +3740,21 @@ export const MySqlService = {
                  ORDER BY orderTotal DESC`,
                 classScope.params
             ).then((result) => result[0]),
-            purchasePool.query(
-                `SELECT p.order_type AS orderType,
-                        COUNT(DISTINCT CONCAT(p.order_type, '|', p.invoice_ref)) AS orders,
-                        SUM(p.line_total) AS orderTotal
-                 FROM cm_product_lines p
-                 WHERE ${typeScope.where}
-                 GROUP BY p.order_type
-                 ORDER BY orderTotal DESC`,
-                typeScope.params
-            ).then((result) => result[0]),
+            typeMatches
+                ? documentsQuery.then((rows) => [...rows].sort((a, b) => (Number(b.orderTotal) || 0) - (Number(a.orderTotal) || 0)))
+                : purchasePool.query(
+                    `SELECT p.order_type AS orderType,
+                            COUNT(DISTINCT CONCAT(p.order_type, '|', p.invoice_ref)) AS orders,
+                            SUM(p.line_total) AS orderTotal
+                     FROM cm_product_lines p
+                     WHERE ${typeScope.where}
+                     GROUP BY p.order_type
+                     ORDER BY orderTotal DESC`,
+                    typeScope.params
+                ).then((result) => result[0]),
             purchasePool.query(peopleSql, filtered.params).then((result) => result[0]),
             purchasePool.query(discountSql, filtered.params).then((result) => result[0]),
-            purchasePool.query(documentSql, filtered.params).then((result) => result[0]),
+            documentsQuery,
             purchasePool.query(creatorsSql, filtered.params).then((result) => result[0]),
             purchasePool.query(
                 `SELECT
@@ -3625,8 +3767,12 @@ export const MySqlService = {
                  WHERE ${filtered.where}`,
                 filtered.params
             ).then((result) => result[0]),
-            purchasePool.query(personClientsSql("salesperson"), filtered.params).then((result) => result[0]),
-            purchasePool.query(personClientsSql("created_by"), filtered.params).then((result) => result[0]),
+            includeClients
+                ? purchasePool.query(personClientsSql("salesperson"), filtered.params).then((result) => result[0])
+                : [],
+            includeClients
+                ? purchasePool.query(personClientsSql("created_by"), filtered.params).then((result) => result[0])
+                : [],
         ]);
         return {
             customers,
@@ -3909,7 +4055,17 @@ export const MySqlService = {
     },
 
     /** Months and coverage only. Last-year compare does not need the customer rollup. */
-    async getCustomerMonitoringMonthRollup({ year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [] }) {
+    async getCustomerMonitoringMonthRollup(options = {}) {
+        const { year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [] } = options;
+        return this.withCustomerMonitoringCache(
+            year,
+            "rollup",
+            customerMonitoringCacheParts({ branchIds, months, allowedBranchIds, itemClasses, orderTypes }),
+            () => this.computeCustomerMonitoringMonthRollup(options)
+        );
+    },
+
+    async computeCustomerMonitoringMonthRollup({ year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [] }) {
         await this.ensureCustomerMonitoringTables();
         if (await this.customerProductYearReady(year)) {
             const filtered = this.productLineScope({ year, branchIds, months, allowedBranchIds, itemClasses, orderTypes });
@@ -3985,10 +4141,21 @@ export const MySqlService = {
         return { months: monthRows, coverage, branches: branchRows, source: "SO" };
     },
 
-    async getCustomerMonitoringBoard({ year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [] }) {
+    async getCustomerMonitoringBoard(options = {}) {
+        const includeClients = options.includeClients !== false;
+        const { year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [] } = options;
+        return this.withCustomerMonitoringCache(
+            year,
+            "board",
+            customerMonitoringCacheParts({ branchIds, months, allowedBranchIds, itemClasses, orderTypes, extra: { includeClients } }),
+            () => this.computeCustomerMonitoringBoard({ ...options, includeClients })
+        );
+    },
+
+    async computeCustomerMonitoringBoard({ year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [], includeClients = true }) {
         await this.ensureCustomerMonitoringTables();
         if (await this.customerProductYearReady(year)) {
-            return this.getCustomerProductBoard({ year, branchIds, months, allowedBranchIds, itemClasses, orderTypes });
+            return this.getCustomerProductBoard({ year, branchIds, months, allowedBranchIds, itemClasses, orderTypes, includeClients });
         }
         const filtered = this.customerMonitoringScope({ year, branchIds, months, allowedBranchIds, orderTypes });
         const open = this.customerMonitoringScope({ year, allowedBranchIds });
@@ -4026,12 +4193,24 @@ export const MySqlService = {
              FROM cm_orders o
              WHERE ${scope.where}
              GROUP BY month`;
+        const sameScope = (left, right) => left.where === right.where && JSON.stringify(left.params) === JSON.stringify(right.params);
+        const openMatches = sameScope(open, filtered);
+        const typeMatches = sameScope(typeScope, filtered);
+        const branchFiltered = purchasePool.query(branchSql(filtered), filtered.params).then((result) => result[0]);
+        const monthFiltered = purchasePool.query(monthSql(filtered), filtered.params).then((result) => result[0]);
+        const documentsQuery = purchasePool.query(
+            `SELECT o.order_type AS orderType, COUNT(*) AS orders, SUM(o.order_total) AS orderTotal
+             FROM cm_orders o
+             WHERE ${filtered.where}
+             GROUP BY o.order_type`,
+            filtered.params
+        ).then((result) => result[0]);
         const [customers, branches, branchTotals, monthRows, yearMonths, coverage, orderTypeRows, documents] = await Promise.all([
             purchasePool.query(customerSql, filtered.params).then((result) => result[0]),
-            purchasePool.query(branchSql(open), open.params).then((result) => result[0]),
-            purchasePool.query(branchSql(filtered), filtered.params).then((result) => result[0]),
-            purchasePool.query(monthSql(filtered), filtered.params).then((result) => result[0]),
-            purchasePool.query(monthSql(open), open.params).then((result) => result[0]),
+            openMatches ? branchFiltered : purchasePool.query(branchSql(open), open.params).then((result) => result[0]),
+            branchFiltered,
+            monthFiltered,
+            openMatches ? monthFiltered : purchasePool.query(monthSql(open), open.params).then((result) => result[0]),
             purchasePool.query(
                 `SELECT sync_month AS month, order_count AS orders,
                         DATE_FORMAT(synced_at, '%Y-%m-%dT%H:%i:%s') AS syncedAt
@@ -4040,21 +4219,17 @@ export const MySqlService = {
                  ORDER BY sync_month`,
                 [year]
             ).then((result) => result[0]),
-            purchasePool.query(
-                `SELECT o.order_type AS orderType, COUNT(*) AS orders, SUM(o.order_total) AS orderTotal
-                 FROM cm_orders o
-                 WHERE ${typeScope.where}
-                 GROUP BY o.order_type
-                 ORDER BY orderTotal DESC`,
-                typeScope.params
-            ).then((result) => result[0]),
-            purchasePool.query(
-                `SELECT o.order_type AS orderType, COUNT(*) AS orders, SUM(o.order_total) AS orderTotal
-                 FROM cm_orders o
-                 WHERE ${filtered.where}
-                 GROUP BY o.order_type`,
-                filtered.params
-            ).then((result) => result[0]),
+            typeMatches
+                ? documentsQuery.then((rows) => [...rows].sort((a, b) => (Number(b.orderTotal) || 0) - (Number(a.orderTotal) || 0)))
+                : purchasePool.query(
+                    `SELECT o.order_type AS orderType, COUNT(*) AS orders, SUM(o.order_total) AS orderTotal
+                     FROM cm_orders o
+                     WHERE ${typeScope.where}
+                     GROUP BY o.order_type
+                     ORDER BY orderTotal DESC`,
+                    typeScope.params
+                ).then((result) => result[0]),
+            documentsQuery,
         ]);
         return {
             customers,

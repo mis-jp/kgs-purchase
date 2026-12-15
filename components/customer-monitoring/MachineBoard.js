@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import PaginationBar from "@/components/PaginationBar";
+import { FamilyMark } from "@/components/customer-monitoring/FamilyMark";
+import { MachineFocus } from "@/components/customer-monitoring/MachineFocus";
 import PickerModal from "@/components/customer-monitoring/PickerModal";
 import { isOwnBranchCustomer } from "@/lib/customer-monitoring";
 
@@ -39,15 +41,6 @@ export default function MachineBoard({
         setPage(1);
         setFocusId("");
     }, [mode, family, needle]);
-
-    useEffect(() => {
-        if (mode !== "customers" || !focusId) return undefined;
-        function onKey(event) {
-            if (event.key === "Escape") setFocusId("");
-        }
-        document.addEventListener("keydown", onKey);
-        return () => document.removeEventListener("keydown", onKey);
-    }, [mode, focusId]);
 
     const machines = useMemo(() => {
         return (coverage?.machines || []).filter((row) => {
@@ -91,8 +84,8 @@ export default function MachineBoard({
     const unsold = salesKnown ? machines.filter((row) => row.qty <= 0) : [];
     const source = mode === "unsold" ? unsold : mode === "customers" ? clients : mode === "supplies" ? suppliesOnly : machines;
     const pageRows = source.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-    const focused = mode === "customers"
-        ? (clients.find((row) => row.customerId === focusId) || pageRows[0] || null)
+    const focused = mode === "customers" && focusId
+        ? (clients.find((row) => row.customerId === focusId) || null)
         : null;
     const metrics = coverage?.metrics || { machines: 0, sold: 0, unsold: 0, customers: 0 };
     const counts = {
@@ -135,6 +128,7 @@ export default function MachineBoard({
                                 </button>
                                 {(coverage?.families || []).map((row) => (
                                     <button key={row.family} type="button" role="option" aria-selected={family === row.family} className={family === row.family ? "is-current" : ""} onClick={() => { onFamily?.(row.family); close(); }}>
+                                        <FamilyMark family={row.family} compact />
                                         <span>{row.family}</span>
                                         <span className="cm-menu-meta"><em>{row.sold}/{row.machines}</em></span>
                                     </button>
@@ -174,7 +168,12 @@ export default function MachineBoard({
                                                 <span>{row.inventoryId}</span>
                                             </div>
                                         </td>
-                                        <td><span className="cm-pill is-family">{row.family}</span></td>
+                                        <td>
+                                            <span className="cm-family-cell">
+                                                <FamilyMark family={row.family} compact />
+                                                <span className={`cm-pill ${row.family === "Not on the machine list" ? "is-idle" : "is-family"}`}>{row.family}</span>
+                                            </span>
+                                        </td>
                                         <td>{salesKnown ? <span className={`cm-pill ${sold ? "is-sold" : "is-idle"}`}>{sold ? "Sold" : "No sale"}</span> : <span className="cm-pill is-idle">—</span>}</td>
                                         {mode === "machines" ? <td className="cm-num">{salesKnown ? fmtQty(row.customers) : "—"}</td> : null}
                                         {mode === "machines" ? <td className="cm-num">{salesKnown && sold ? fmtQty(row.qty) : "—"}</td> : null}
@@ -201,58 +200,43 @@ export default function MachineBoard({
                             </thead>
                             <tbody>
                                 {pageRows.length === 0 ? <tr><td colSpan={4}>{salesKnown ? "No client bought a machine in this selection." : "Machine sales did not load."}</td></tr> : null}
-                                {pageRows.map((row) => (
+                                {pageRows.map((row) => {
+                                    const name = clientName(row);
+                                    const label = name || row.customerId;
+                                    return (
                                     <tr key={row.customerId} className={`cm-row${focused?.customerId === row.customerId ? " is-on" : ""}`} onClick={() => setFocusId(row.customerId)}>
                                         <td>
-                                            <div className="cm-machine-title">
-                                                <strong>{clientName(row) || row.customerId}</strong>
-                                                {clientName(row) ? <span>{row.customerId}</span> : null}
+                                            <div className="cm-client-hit">
+                                                <div className="cm-machine-title">
+                                                    <strong>{label}</strong>
+                                                    {name && name !== row.customerId ? <span>{row.customerId}</span> : null}
+                                                </div>
+                                                <svg className="cm-row-go" viewBox="0 0 24 24" aria-hidden="true">
+                                                    <path d="M9 6.5L15 12.5 9 18.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                                                </svg>
                                             </div>
                                         </td>
                                         <td className="cm-num">{fmtQty(row.boughtCount)}</td>
                                         <td className="cm-num">{fmtQty(row.missingCount)}</td>
                                         <td className="cm-num">{fmtMoney(row.amount)}</td>
                                     </tr>
-                                ))}
+                                    );
+                                })}
                             </tbody>
                         </table>
                 </div>
             ) : null}
 
             {mode === "customers" && focused ? (
-                <div className="cm-modal-root" onClick={() => setFocusId("")}>
-                    <div className="cm-modal cm-machine-focus" role="dialog" aria-modal="true" aria-label="Machines this client bought" onClick={(event) => event.stopPropagation()}>
-                        <header>
-                            <div>
-                                <strong>{clientName(focused) || focused.customerId}</strong>
-                                <p>{focused.customerId}</p>
-                            </div>
-                            <div className="cm-modal-actions">
-                                <button type="button" onClick={() => { setFocusId(""); onOpenCustomer?.(focused.customerId); }}>Open customer</button>
-                                <button type="button" className="cm-modal-close" onClick={() => setFocusId("")} aria-label="Close">×</button>
-                            </div>
-                        </header>
-                        <h3>Bought</h3>
-                        <ul className="cm-bought-list">
-                            {focused.bought.filter((row) => !family || row.family === family).map((row) => (
-                                <li key={row.inventoryId}>
-                                    <b>{row.name || row.inventoryId}</b>
-                                    <span>{row.family} · {fmtQty(row.qty)} · {fmtMoney(row.amount)}</span>
-                                </li>
-                            ))}
-                        </ul>
-                        <h3>Not bought</h3>
-                        {focused.missingByFamily.filter((group) => !family || group.family === family).map((group) => (
-                            <details key={group.family}>
-                                <summary>{group.family} <em>{group.machines.length}</em></summary>
-                                <ul>
-                                    {group.machines.slice(0, 12).map((row) => <li key={row.inventoryId}>{row.name || row.inventoryId}</li>)}
-                                    {group.machines.length > 12 ? <li>+ {group.machines.length - 12} more in this family</li> : null}
-                                </ul>
-                            </details>
-                        ))}
-                    </div>
-                </div>
+                <MachineFocus
+                    focused={focused}
+                    title={clientName(focused) || focused.customerId}
+                    family={family}
+                    fmtMoney={fmtMoney}
+                    fmtQty={fmtQty}
+                    onClose={() => setFocusId("")}
+                    onOpen={() => { setFocusId(""); onOpenCustomer?.(focused.customerId); }}
+                />
             ) : null}
             {mode === "supplies" ? (
                 <div className="db-table-wrap cm-machine-table">
@@ -260,19 +244,27 @@ export default function MachineBoard({
                         <thead><tr><th>Customer</th><th>Machine</th><th className="cm-num">Orders</th><th className="cm-num">Amount</th></tr></thead>
                         <tbody>
                             {pageRows.length === 0 ? <tr><td colSpan={4}>{salesKnown ? "No supplies-only customers in this selection." : "Machine sales did not load."}</td></tr> : null}
-                            {pageRows.map((row) => (
+                            {pageRows.map((row) => {
+                                const name = names?.[row.customerId]?.customerName || row.customerName || "";
+                                return (
                                 <tr key={row.customerId} className="cm-row" onClick={() => onOpenCustomer?.(row.customerId)}>
                                     <td>
-                                        <div className="cm-machine-title">
-                                            <strong>{names?.[row.customerId]?.customerName || row.customerName || row.customerId}</strong>
-                                            <span>{row.customerId}</span>
+                                        <div className="cm-client-hit">
+                                            <div className="cm-machine-title">
+                                                <strong>{name || row.customerId}</strong>
+                                                {name && name !== row.customerId ? <span>{row.customerId}</span> : null}
+                                            </div>
+                                            <svg className="cm-row-go" viewBox="0 0 24 24" aria-hidden="true">
+                                                <path d="M9 6.5L15 12.5 9 18.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                                            </svg>
                                         </div>
                                     </td>
                                     <td><span className="cm-pill is-idle">No machine</span></td>
                                     <td className="cm-num">{fmtQty(row.orders)}</td>
                                     <td className="cm-num">{fmtMoney(row.orderTotal)}</td>
                                 </tr>
-                            ))}
+                                );
+                            })}
                         </tbody>
                     </table>
                 </div>
@@ -294,3 +286,4 @@ export default function MachineBoard({
         </section>
     );
 }
+
