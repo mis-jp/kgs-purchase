@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   login,
   loginFromKelinEmail,
+  loginFromKelinEmails,
   logout,
   requireAuth,
   requireAdmin,
@@ -194,9 +195,16 @@ export async function POST(req: NextRequest, ctx: Ctx) {
       key === "auth_from_kelin" ||
       key === "auth_kelin"
     ) {
-      const result = await loginFromKelinEmail(
-        String(body.email || body.Email || body.EMAIL || ""),
-      );
+      const emails =
+        body.emails ??
+        body.Emails ??
+        body.email ??
+        body.Email ??
+        body.EMAIL ??
+        "";
+      const result = Array.isArray(emails)
+        ? await loginFromKelinEmails(emails)
+        : await loginFromKelinEmail(String(emails || ""));
       return withCors(ok(result));
     }
 

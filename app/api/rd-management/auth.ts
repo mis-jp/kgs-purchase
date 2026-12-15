@@ -117,7 +117,7 @@ export async function loginFromKelinEmail(
 
   const pool = getPool();
   const [rows] = await pool.query<RowDataPacket[]>(
-    "SELECT * FROM rd_users WHERE email = ? LIMIT 1",
+    "SELECT * FROM rd_users WHERE LOWER(TRIM(email)) = ? LIMIT 1",
     [email],
   );
   const row = rows[0];
@@ -134,6 +134,65 @@ export async function loginFromKelinEmail(
   }
 
   return issueSession(row);
+}
+
+/**
+ * Try several KelinConnect emails; prefer an active ADMIN match.
+ * Additive helper for mobile accounts that expose more than one email field.
+ */
+export async function loginFromKelinEmails(
+  emailsRaw: unknown,
+): Promise<{ token: string; user: RdUser; expiresAt: string }> {
+  const list: string[] = [];
+  const seen = new Set<string>();
+  const push = (value: unknown) => {
+    const email = String(value || "")
+      .trim()
+      .toLowerCase();
+    if (!email || !email.includes("@") || seen.has(email)) return;
+    seen.add(email);
+    list.push(email);
+  };
+
+  if (Array.isArray(emailsRaw)) {
+    for (const item of emailsRaw) push(item);
+  } else {
+    push(emailsRaw);
+  }
+
+  if (!list.length) {
+    throw Object.assign(new Error("A valid email is required."), {
+      status: 400,
+    });
+  }
+
+  let lastDenied: Error | null = null;
+  let bestEmployee: {
+    token: string;
+    user: RdUser;
+    expiresAt: string;
+  } | null = null;
+
+  for (const email of list) {
+    try {
+      const session = await loginFromKelinEmail(email);
+      if (session.user.role === "ADMIN") return session;
+      bestEmployee ??= session;
+    } catch (err) {
+      lastDenied = err instanceof Error ? err : new Error(String(err));
+      const status = (err as { status?: number })?.status;
+      if (status !== 403 && status !== 404) throw err;
+    }
+  }
+
+  if (bestEmployee) return bestEmployee;
+  throw (
+    lastDenied ??
+    Object.assign(
+      new Error("R&D access required. Ask your R&D Admin to add you."),
+      { status: 403 },
+    )
+  );
 }
 
 export async function logout(token: string | null): Promise<void> {
