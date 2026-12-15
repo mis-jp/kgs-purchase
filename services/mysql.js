@@ -3547,7 +3547,7 @@ export const MySqlService = {
         await this.ensureCustomerMonitoringTables();
         const [[product]] = await purchasePool.query(
             `SELECT COUNT(*) AS months,
-                    COALESCE(SUM(line_count), 0) AS lines,
+                    COALESCE(SUM(line_count), 0) AS \`lines\`,
                     COALESCE(SUM(invoice_count), 0) AS invoices,
                     COALESCE(DATE_FORMAT(MAX(checked_at), '%Y-%m-%dT%H:%i:%s'), '') AS checked
              FROM cm_product_months WHERE sync_year = ?`,
@@ -3556,7 +3556,7 @@ export const MySqlService = {
         const [[sync]] = await purchasePool.query(
             `SELECT COUNT(*) AS months,
                     COALESCE(SUM(order_count), 0) AS orders,
-                    COALESCE(SUM(line_count), 0) AS lines,
+                    COALESCE(SUM(line_count), 0) AS \`lines\`,
                     COALESCE(DATE_FORMAT(MAX(synced_at), '%Y-%m-%dT%H:%i:%s'), '') AS synced
              FROM cm_sync_months WHERE sync_year = ? AND error_message IS NULL`,
             [year]
@@ -3733,7 +3733,7 @@ export const MySqlService = {
                 [year]
             ).then((result) => result[0]),
             purchasePool.query(
-                `SELECT MAX(p.item_class) AS itemClass, COUNT(*) AS lines, SUM(p.line_total) AS orderTotal
+                `SELECT MAX(p.item_class) AS itemClass, COUNT(*) AS \`lines\`, SUM(p.line_total) AS orderTotal
                  FROM cm_product_lines p
                  WHERE ${classScope.where} AND TRIM(p.item_class) <> ''
                  GROUP BY UPPER(TRIM(p.item_class))
