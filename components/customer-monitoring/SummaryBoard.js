@@ -223,10 +223,10 @@ export default function SummaryBoard({
                         {nearest
                             ? `${fmtMoney(book.completedSales)} this year · ${fmtMoney(nearest.orderTotal)} then`
                             : compareLoading
-                                ? "Loading the earlier year"
+                                ? "Loading the other year"
                                 : earlierYears.length
-                                    ? "Pick an earlier year in the chart"
-                                    : "No earlier year is saved"}
+                                    ? "Pick another year in the chart"
+                                    : "No other year is saved"}
                     </small>
                 </div>
                 <div className={`cm-widget ${followTone}`}>
@@ -301,7 +301,7 @@ export default function SummaryBoard({
                         <p>Each bar is completed sales for that month. The filters at the top stay on for every year.</p>
                     </header>
                     {earlierYears.length ? (
-                        <div className="cm-jumps" role="group" aria-label="Earlier years">
+                        <div className="cm-jumps" role="group" aria-label="Years to compare">
                             {earlierYears.map((item) => (
                                 <button
                                     key={item}
@@ -366,8 +366,8 @@ export default function SummaryBoard({
                         <h3>Branches by year</h3>
                         <p>The same selling branches, one bar per year. The top bar is {year}.</p>
                     </header>
-                    {!earlierYears.length ? <p className="cm-note">No earlier year to rank beside {year}.</p> : null}
-                    {earlierYears.length && !selectedYears.length ? <p className="cm-note">Turn on an earlier year in the Years chart to put it beside {year}.</p> : null}
+                    {!earlierYears.length ? <p className="cm-note">No other year to rank beside {year}.</p> : null}
+                    {earlierYears.length && !selectedYears.length ? <p className="cm-note">Turn on another year in the Years chart to put it beside {year}.</p> : null}
                     {earlierYears.length && compareLoading && !nearest ? <p className="cm-note">Loading branch rankings…</p> : null}
                     {branchIds.length && branchSeries.length > 1 ? (
                         <div className="cm-branch-years" aria-label="Selling branches compared by year">

@@ -178,8 +178,8 @@ async function loadProductReportYear({ year, now, searchParams, filters, access 
 }
 
 async function loadCompare(year, filters, access, now, against) {
-    const earlier = comparisonYears(year, now);
-    const priorYears = parseAgainstYears(against, earlier);
+    const otherYears = comparisonYears(year, now);
+    const priorYears = parseAgainstYears(against, otherYears, year);
     if (!priorYears.length) return { compare: null, compares: [] };
     const compares = (await Promise.all(priorYears.map(async (priorYear) => {
         try {

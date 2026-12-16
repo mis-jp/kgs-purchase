@@ -244,13 +244,14 @@ export default function CustomerMonitoringPage() {
         return () => controller.abort();
     }, [filtersReady, filterKey, year, selected, selectedMonths]);
 
-    const earlierYears = years.filter((item) => item < year);
-    const activeCompareYears = (pickedCompareYears ?? (earlierYears[0] ? [earlierYears[0]] : []))
-        .filter((item) => earlierYears.includes(item));
+    const otherYears = years.filter((item) => item !== year);
+    const previousYear = otherYears.find((item) => item < year) || null;
+    const activeCompareYears = (pickedCompareYears ?? (previousYear ? [previousYear] : []))
+        .filter((item) => otherYears.includes(item));
     const compareKey = `${filterKey}|${activeCompareYears.join(",")}`;
 
     useEffect(() => {
-        setPickedCompareYears(null);
+        setPickedCompareYears((current) => (current ? current.filter((item) => item !== year) : current));
     }, [year]);
 
     useEffect(() => {
@@ -324,13 +325,22 @@ export default function CustomerMonitoringPage() {
         };
     }, []);
 
+    const linesYearRef = useRef("");
+    const suppliesYearRef = useRef("");
+
     useEffect(() => {
-        if (!filtersReady || loading) {
+        if (!filtersReady) {
+            linesYearRef.current = "";
             setLinesReady(false);
             return undefined;
         }
+        if (linesYearRef.current !== String(year)) {
+            setMachineLines([]);
+            setLinesReady(false);
+        }
+        if (loading || linesYearRef.current === String(year)) return undefined;
         const controller = new AbortController();
-        setLinesReady(false);
+        const requested = String(year);
         setLinesFailed(false);
         fetchWithAuth(`/api/customer-monitoring/lines?year=${year}`, { signal: controller.signal })
             .then(async (res) => {
@@ -338,12 +348,14 @@ export default function CustomerMonitoringPage() {
                 if (!res.ok) throw new Error(data.message || "Could not load machine sales.");
                 if (controller.signal.aborted) return;
                 setMachineLines(data.lines || []);
+                linesYearRef.current = requested;
                 setLinesFailed(false);
                 setLinesReady(true);
             })
             .catch((err) => {
                 if (controller.signal.aborted || err?.name === "AbortError") return;
                 setMachineLines([]);
+                linesYearRef.current = requested;
                 setLinesFailed(true);
                 setLinesReady(true);
             });
@@ -351,12 +363,18 @@ export default function CustomerMonitoringPage() {
     }, [filtersReady, loading, year]);
 
     useEffect(() => {
-        if (!filtersReady || loading || (!linesReady && !linesFailed)) {
+        if (!filtersReady) {
+            suppliesYearRef.current = "";
             setSuppliesReady(false);
             return undefined;
         }
+        if (suppliesYearRef.current !== String(year)) {
+            setSupplyRows([]);
+            setSuppliesReady(false);
+        }
+        if (loading || suppliesYearRef.current === String(year)) return undefined;
         const controller = new AbortController();
-        setSuppliesReady(false);
+        const requested = String(year);
         setSupplyWarning("");
         fetchWithAuth(`/api/customer-monitoring/supplies?year=${year}`, { signal: controller.signal })
             .then(async (res) => {
@@ -364,16 +382,18 @@ export default function CustomerMonitoringPage() {
                 if (controller.signal.aborted) return;
                 setSupplyRows(data.purchases || []);
                 setSupplyWarning(data.message || "");
+                suppliesYearRef.current = requested;
                 setSuppliesReady(true);
             })
             .catch((err) => {
                 if (controller.signal.aborted || err?.name === "AbortError") return;
                 setSupplyRows([]);
                 setSupplyWarning(err.message || "Could not load ink, parts, and media.");
+                suppliesYearRef.current = requested;
                 setSuppliesReady(true);
             });
         return () => controller.abort();
-    }, [filtersReady, loading, linesReady, linesFailed, year]);
+    }, [filtersReady, loading, year]);
 
     const customers = useMemo(() => payload?.customers || [], [payload]);
     const accountStatuses = useMemo(() => {
@@ -682,11 +702,6 @@ export default function CustomerMonitoringPage() {
             gap: loaded ? gapClient : undefined,
         });
     }, [shownCustomers, focusId, profilePayload, supplyGap, outsideBook, year, quietDays, recordSource]);
-    const profileMatches = query.trim()
-        ? shownCustomers
-            .filter((row) => `${row.customerId} ${row.customerName || ""} ${row.salespeople || ""} ${row.createdBy || ""}`.toLowerCase().includes(query.trim().toLowerCase()))
-            .slice(0, 8)
-        : [];
     const statusLine = !ready && !error
         ? `Loading customers for ${year}…`
         : ready && payload?.restricted
@@ -724,6 +739,67 @@ export default function CustomerMonitoringPage() {
         document.addEventListener("keydown", onKey);
         return () => document.removeEventListener("keydown", onKey);
     }, [detail, figure, moreFilters]);
+
+    function useYearForTotals(nextYear) {
+        if (nextYear === year) {
+            setYearOpen(false);
+            return;
+        }
+        if (tab === "analysis") {
+            setPickedCompareYears((current) => {
+                const base = (current ?? (previousYear ? [previousYear] : []))
+                    .filter((item) => item !== nextYear && years.includes(item));
+                if (!base.includes(year)) base.push(year);
+                return base.sort((a, b) => b - a);
+            });
+        } else {
+            setPickedCompareYears(null);
+        }
+        setYear(nextYear);
+        setSelected([]);
+        setSelectedMonths([]);
+        setSelectedClasses([]);
+        setSelectedTypes([]);
+        setAccountStatus("");
+        setPage(1);
+        setYearOpen(false);
+    }
+
+    function toggleCompareYear(item) {
+        if (item === year) return;
+        setPickedCompareYears(
+            activeCompareYears.includes(item)
+                ? activeCompareYears.filter((value) => value !== item)
+                : [...activeCompareYears, item]
+        );
+    }
+
+    function openSearchHit(hit) {
+        if (!hit?.customerId) return;
+        const yearsOfHit = (hit.years || []).map((row) => Number(row.year)).filter((value) => years.includes(value));
+        const nextYear = yearsOfHit.includes(year)
+            ? year
+            : (years.includes(Number(hit.latestYear)) ? Number(hit.latestYear) : (yearsOfHit[yearsOfHit.length - 1] || year));
+        setSearchOpen(false);
+        setQuery("");
+        setSelected([]);
+        setSelectedMonths([]);
+        setSelectedClasses([]);
+        setSelectedTypes([]);
+        setAccountStatus("");
+        setPage(1);
+        if (nextYear !== year) setYear(nextYear);
+        if (hit.ownCompany) {
+            setDetail(null);
+            setFocusId("");
+            setTab("summary");
+            return;
+        }
+        setFocusId(hit.customerId);
+        setProfileError("");
+        setDetail({ kind: "customer", row: { customerId: hit.customerId, customerName: hit.customerName || hit.customerId } });
+        setDetailError("");
+    }
 
     function openCustomer(rowOrId) {
         const row = typeof rowOrId === "string"
@@ -780,6 +856,54 @@ export default function CustomerMonitoringPage() {
         return `/customer-monitoring/customers/${encodeURIComponent(row.customerId)}?${params.toString()}`;
     }
     const extraFilterCount = [monthActivity, branchSpan, equipment, accountStatus].filter(Boolean).length;
+    const searchBoxRef = useRef(null);
+    const [searchHits, setSearchHits] = useState([]);
+    const [searchOpen, setSearchOpen] = useState(false);
+    const [searchLoading, setSearchLoading] = useState(false);
+    const yearMenuLabel = tab === "analysis" && activeCompareYears.length
+        ? (activeCompareYears.length > 3 ? `${year} vs ${activeCompareYears.length} years` : `${year} vs ${[...activeCompareYears].sort((a, b) => b - a).join(", ")}`)
+        : String(year);
+
+    useEffect(() => {
+        const needle = query.trim();
+        if (needle.length < 2) {
+            setSearchHits([]);
+            setSearchOpen(false);
+            setSearchLoading(false);
+            return undefined;
+        }
+        const controller = new AbortController();
+        const timer = setTimeout(() => {
+            setSearchLoading(true);
+            setSearchOpen(true);
+            const params = new URLSearchParams({ year: String(year), view: "search", q: needle });
+            fetchWithAuth(`/api/customer-monitoring?${params}`, { signal: controller.signal })
+                .then(async (res) => {
+                    const data = await res.json().catch(() => ({}));
+                    if (controller.signal.aborted) return;
+                    if (!res.ok) throw new Error(data.message || "Could not search customers.");
+                    setSearchHits(Array.isArray(data.customers) ? data.customers : []);
+                    setSearchLoading(false);
+                })
+                .catch((err) => {
+                    if (controller.signal.aborted || err?.name === "AbortError") return;
+                    setSearchHits([]);
+                    setSearchLoading(false);
+                });
+        }, 200);
+        return () => {
+            clearTimeout(timer);
+            controller.abort();
+        };
+    }, [query, year]);
+
+    useEffect(() => {
+        function onPointer(event) {
+            if (!searchBoxRef.current?.contains(event.target)) setSearchOpen(false);
+        }
+        document.addEventListener("pointerdown", onPointer);
+        return () => document.removeEventListener("pointerdown", onPointer);
+    }, []);
     const searchPlaceholder = tab === "orders"
         ? "Search invoice, customer, product, salesperson, or created by"
         : tab === "machines"
@@ -798,7 +922,7 @@ export default function CustomerMonitoringPage() {
                             <h1>Customers, orders, and machines</h1>
                             <p>{statusLine}</p>
                         </div>
-                        <div className="cm-search-wrap">
+                        <div className="cm-search-wrap" ref={searchBoxRef}>
                         <label className="cm-search">
                             <svg viewBox="0 0 24 24" aria-hidden="true">
                                 <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.8" />
@@ -807,27 +931,48 @@ export default function CustomerMonitoringPage() {
                             <input
                                 type="search"
                                 value={query}
-                                aria-label="Search"
+                                aria-label="Search customers in every year"
+                                aria-expanded={searchOpen}
+                                aria-controls="cm-global-search"
                                 placeholder={searchPlaceholder}
+                                onFocus={() => {
+                                    if (query.trim().length >= 2) setSearchOpen(true);
+                                }}
                                 onChange={(event) => {
                                     const value = event.target.value;
                                     setQuery(value);
                                     setPage(1);
+                                    if (value.trim().length >= 2) setSearchOpen(true);
                                 }}
                             />
                         </label>
-                            {tab === "analysis" && query.trim() ? (
-                                <div className="cm-search-results">
-                                    {profileMatches.length ? profileMatches.map((row) => (
-                                        <button
-                                            key={row.customerId}
-                                            type="button"
-                                            onClick={() => openCustomer(row)}
-                                        >
-                                            <strong>{row.customerName || row.customerId}</strong>
-                                            <span>{row.customerName && row.customerName !== row.customerId ? `${row.customerId} · ` : ""}{fmtMoney(row.orderTotal)}</span>
-                                        </button>
-                                    )) : <p>No customer matches “{query.trim()}”.</p>}
+                            {searchOpen && query.trim().length >= 2 ? (
+                                <div className="cm-search-results" id="cm-global-search" role="listbox">
+                                    <p>Every year and selling branch in the saved Customer Product Report.</p>
+                                    {searchLoading && !searchHits.length ? <p>Searching…</p> : null}
+                                    {searchHits.map((hit) => {
+                                        const span = (hit.years || []).map((row) => row.year);
+                                        const first = span[0];
+                                        const last = span[span.length - 1];
+                                        const latest = (hit.years || []).find((row) => row.year === hit.latestYear) || hit.years?.[hit.years.length - 1];
+                                        const yearLabel = first && last && first !== last ? `${first}–${last}` : (last ? String(last) : "");
+                                        return (
+                                            <button
+                                                key={hit.customerId}
+                                                type="button"
+                                                role="option"
+                                                onMouseDown={(event) => event.preventDefault()}
+                                                onClick={() => openSearchHit(hit)}
+                                            >
+                                                <strong>{hit.customerName || hit.customerId}{hit.ownCompany ? " · Our company" : ""}</strong>
+                                                <span>
+                                                    {yearLabel ? `${yearLabel} · ` : ""}
+                                                    {latest ? `${latest.year} ${fmtMoney(latest.orderTotal)} · ${fmtQty(latest.orders)} invoices` : fmtMoney(hit.orderTotal)}
+                                                </span>
+                                            </button>
+                                        );
+                                    })}
+                                    {!searchLoading && !searchHits.length ? <p>No customer matches “{query.trim()}”.</p> : null}
                                 </div>
                             ) : null}
                         </div>
@@ -850,11 +995,15 @@ export default function CustomerMonitoringPage() {
                         <div className="cm-filter">
                             <span>Year</span>
                         <SelectionMenu
-                            label={String(year)}
+                            label={yearMenuLabel}
                             title="Year"
-                            hint="Every total on this page uses this year."
+                            hint={tab === "analysis"
+                                ? "Check every year to put it on the comparison. The highlighted year is the one the totals on this page use."
+                                : "Every total on this page uses this year. On Analysis you can check more years to compare."}
                             open={yearOpen}
-                            hideActions
+                            hideActions={tab !== "analysis"}
+                            onSelectAll={() => setPickedCompareYears(otherYears)}
+                            onClear={() => setPickedCompareYears([])}
                             onToggle={() => {
                                 setYearOpen((open) => !open);
                                 setMonthOpen(false);
@@ -863,23 +1012,42 @@ export default function CustomerMonitoringPage() {
                                 setTypeOpen(false);
                             }}
                         >
-                            {years.map((item) => (
+                            {tab === "analysis" ? years.map((item) => {
+                                const isPage = item === year;
+                                const compared = isPage || activeCompareYears.includes(item);
+                                return (
+                                    <label key={item} className={compared ? "is-on" : ""}>
+                                        <input
+                                            type="checkbox"
+                                            checked={compared}
+                                            disabled={isPage}
+                                            onChange={() => toggleCompareYear(item)}
+                                        />
+                                        <span>{item}</span>
+                                        {isPage ? <em>This page</em> : (
+                                            <button
+                                                type="button"
+                                                className="cm-year-use"
+                                                onMouseDown={(event) => event.preventDefault()}
+                                                onClick={(event) => {
+                                                    event.preventDefault();
+                                                    event.stopPropagation();
+                                                    useYearForTotals(item);
+                                                }}
+                                            >
+                                                Use for totals
+                                            </button>
+                                        )}
+                                    </label>
+                                );
+                            }) : years.map((item) => (
                                 <button
                                     key={item}
                                     type="button"
                                     role="option"
                                     aria-selected={item === year}
                                     className={item === year ? "is-current" : ""}
-                                    onClick={() => {
-                                        setYear(item);
-                                        setSelected([]);
-                                        setSelectedMonths([]);
-                                        setSelectedClasses([]);
-                                        setSelectedTypes([]);
-                                        setAccountStatus("");
-                                        setPage(1);
-                                        setYearOpen(false);
-                                    }}
+                                    onClick={() => useYearForTotals(item)}
                                 >
                                     <span>{item}</span>
                                     {item === year ? (
@@ -1068,7 +1236,7 @@ export default function CustomerMonitoringPage() {
                     <ol>
                         <li><strong>Year, selling branch, month, item class, and document</strong> stay at the top and change every total. A selling branch is the branch on the invoice. Clear filters puts the whole saved year back.</li>
                         <li><strong>Summary</strong> is the cards, then the picture: status, how the money splits, months, years, and rankings. Open a card or a bar to go to that list. Customers, Orders, Salesperson, and Machines are the lists.</li>
-                        <li><strong>Analysis</strong> keeps the year, selling branch, month, item class, and document filters, and compares as many earlier years as you select. Customer sales plus our companies equals completed sales. Selling branches split that same total. Our companies are the accounts we bill. A selling branch is the branch on the invoice. Open a customer for a short summary, then open the full page for every order and line.</li>
+                        <li><strong>Analysis</strong> keeps the year, selling branch, month, item class, and document filters, and compares any other saved years you select. Customer sales plus our companies equals completed sales. Selling branches split that same total. Our companies are the accounts we bill. A selling branch is the branch on the invoice. Open a customer for a short summary, then open the full page for every order and line.</li>
                         <li><strong>Sync</strong> fills months that are not saved, and refreshes the current month. A saved month from earlier in the year is left as it is.</li>
                     </ol>
                 </details>
@@ -1209,7 +1377,7 @@ export default function CustomerMonitoringPage() {
                         linesFailed={linesFailed}
                         compares={yearCompare.key === compareKey ? yearCompare.value : []}
                         compareLoading={activeCompareYears.length > 0 && yearCompare.key !== compareKey}
-                        earlierYears={earlierYears}
+                        earlierYears={otherYears}
                         selectedYears={activeCompareYears}
                         onYears={setPickedCompareYears}
                         fmtMoney={fmtMoney}
@@ -1292,7 +1460,7 @@ export default function CustomerMonitoringPage() {
                                 <PickerModal
                                     value={`${quietDays} days`}
                                     title="Follow-up after"
-                                    hint="A customer with no completed order in this many days is on the follow-up list."
+                                    hint="A customer whose last completed order is at least this many days before the end of the year is marked Follow-up. For the current year, that end is today. Sales totals stay the same."
                                     multiple={false}
                                 >
                                     {(close) => [30, 45, 60, 90].map((days) => (
@@ -1329,7 +1497,7 @@ export default function CustomerMonitoringPage() {
                                 <PickerModal
                                     value={`${quietDays} days`}
                                     title="Follow-up after"
-                                    hint="Quiet customers are anyone with no completed order in this many days."
+                                    hint="A customer whose last completed order is at least this many days before the end of the year is marked Follow-up. For the current year, that end is today. Sales totals stay the same."
                                     multiple={false}
                                 >
                                     {(close) => [30, 45, 60, 90].map((days) => (
@@ -1376,7 +1544,7 @@ export default function CustomerMonitoringPage() {
                         <div className="cm-year-compare">
                             <YearCompare
                                 year={year}
-                                earlierYears={earlierYears}
+                                earlierYears={otherYears}
                                 selectedYears={activeCompareYears}
                                 onChange={setPickedCompareYears}
                                 compares={yearCompare.key === compareKey ? yearCompare.value : []}
@@ -1706,7 +1874,7 @@ export default function CustomerMonitoringPage() {
                             <header>
                                 <div>
                                     <strong>More figures</strong>
-                                    <p>Credits, discount, salesperson, created by, item classes, and earlier years for this selection. The filters stay on.</p>
+                                    <p>Credits, discount, salesperson, created by, item classes, and other years for this selection. The filters stay on.</p>
                                 </div>
                                 <button type="button" className="cm-modal-close" onClick={() => setFigure("")} aria-label="Close figures"><CloseIcon /></button>
                             </header>
@@ -1722,7 +1890,7 @@ export default function CustomerMonitoringPage() {
                                 compareLoading={activeCompareYears.length > 0 && yearCompare.key !== compareKey}
                                 months={payload?.months || []}
                                 year={year}
-                                earlierYears={earlierYears}
+                                earlierYears={otherYears}
                                 selectedYears={activeCompareYears}
                                 onChange={setPickedCompareYears}
                                 fmtMoney={fmtMoney}

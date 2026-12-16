@@ -70,6 +70,10 @@ test("branch accounts are not listed as customers", () => {
     assert.equal(isOwnBranchCustomer({ customerName: "Kelin Graphics System Corp (MNL)" }), true);
     assert.equal(isOwnBranchCustomer({ customerName: "Kelin ECommerce" }), true);
     assert.equal(isOwnBranchCustomer({ customerName: "Acme Trading" }), false);
+    assert.equal(isOwnBranchCustomer({ customerName: "Shopee_Kelin" }), false);
+    assert.equal(isOwnBranchCustomer({ customerName: "Lazada_Kelin" }), false);
+    assert.equal(isOwnBranchCustomer({ customerName: "Tiktok Kelin" }), false);
+    assert.equal(isOwnBranchCustomer({ customerName: "Shopee_Digital Printing" }), false);
 
     const report = buildCustomerMonitoring([
         { orderType: "SO", customerId: "TAC00617", customerName: "WARAYNON TACTICAL SUPPLY", date: "2026-10-23", orderTotal: 400, orderedQty: 1, branchId: "TAC" },
@@ -118,12 +122,16 @@ test("salesperson and created-by rows keep every name and flag our companies", (
     assert.equal(shapePeopleCoverage({ salespersonNamed: 10, salespersonBlank: 2, createdByNamed: 8, createdByBlank: 4, orderTotal: 12 }).orderTotal, 12);
 });
 
-test("against accepts every earlier year the reader selects", () => {
-    const earlier = comparisonYears(2026, new Date("2026-06-01T00:00:00Z"));
-    assert.deepEqual(parseAgainstYears("", earlier), [2025]);
-    assert.deepEqual(parseAgainstYears("2021,2024,2024,2026", earlier), [2024, 2021]);
-    assert.deepEqual(parseAgainstYears("2019", earlier), [2025]);
-    assert.deepEqual(parseAgainstYears("", comparisonYears(2021, new Date("2026-06-01T00:00:00Z"))), []);
+test("against accepts every other year the reader selects", () => {
+    const around2026 = comparisonYears(2026, new Date("2026-06-01T00:00:00Z"));
+    assert.deepEqual(around2026, [2025, 2024, 2023, 2022, 2021]);
+    assert.deepEqual(parseAgainstYears("", around2026, 2026), [2025]);
+    assert.deepEqual(parseAgainstYears("2021,2024,2024,2026", around2026, 2026), [2024, 2021]);
+    assert.deepEqual(parseAgainstYears("2019", around2026, 2026), [2025]);
+    const around2021 = comparisonYears(2021, new Date("2026-06-01T00:00:00Z"));
+    assert.deepEqual(around2021, [2026, 2025, 2024, 2023, 2022]);
+    assert.deepEqual(parseAgainstYears("", around2021, 2021), []);
+    assert.deepEqual(parseAgainstYears("2026,2023,2021", around2021, 2021), [2026, 2023]);
 });
 
 test("a packed customer list keeps the fields the page reads", () => {

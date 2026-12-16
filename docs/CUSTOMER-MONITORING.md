@@ -227,12 +227,12 @@ Filters on the page:
 
 | Filter | Effect |
 | --- | --- |
-| Year | 2021 through the current year. Changes which saved rows are read, and which source that year uses. |
+| Year | 2021 through the current year. On Analysis, check more years to compare them with the year the totals use. On the other tabs, one year is selected. |
 | Branch | One or more branch codes. On a product-report year this is the selling branch, such as `TAC` for Tacloban. Empty means every branch this account can see. Changes totals, not only the list. |
 | Months | One or more months. The page sends `01` through `12`. The API also accepts `YYYY-MM` inside the year, or a comma-separated list. Empty means the whole year. |
 | Item class | Labels from the report, such as `Eco-Solvent`. Empty means every class. On a product-report year this changes totals. On a sales-order year the class list is empty. |
 | Document | `SO`, `CM`, and any other code printed on the report. Empty means every document type. |
-| Search | Narrows the list on the current tab. On Analysis it does not change totals. It lists up to 8 customers and can switch the customer being read. |
+| Search | Matches customer names across every saved year and selling branch, and lists them in a dropdown. Choosing a result clears the branch and month filters and opens that customer. On Orders, the same text also narrows the invoice list. |
 | Follow-up after | Customers, and the Analysis pages Overview, Rankings, and One customer. 30, 45, 60, or 90 days. Default is 45. This is a browser choice. It does not change the API. |
 | Customer group | All, Follow-up, Stopped returning, Repeat buyers, One-time. |
 | In the latest month | Last order falls in the latest month that has orders in this selection, or it does not. |
@@ -306,7 +306,7 @@ The Analysis **Supplies** page is separate from the cards. Its heading is “Wha
 
 ### House accounts
 
-A customer whose name is one of our own companies cannot be opened. Those invoices stay in completed sales as our companies and stay out of the customer ranking. This is not the selling branch on the invoice. The name test covers Kelin company and branch labels (Main, Manila, Cebu, Davao, Bacolod, and the other branch words), Maximma, Apollomax, Taryo, Lightstar, Waraynon, marketplace names such as Shopee and Lazada, and a few service and warranty accounts.
+A customer whose name is one of our own companies cannot be opened. Those invoices stay in completed sales as our companies and stay out of the customer ranking. This is not the selling branch on the invoice. The name test covers Kelin company and branch labels (Main, Manila, Cebu, Davao, Bacolod, and the other branch words), Maximma, Apollomax, Taryo, Lightstar, Waraynon, and a few service and warranty accounts. Marketplace stores such as Shopee_Kelin, Lazada_Kelin, and Tiktok Kelin stay in the customer ranking.
 
 ### Quiet customers
 
@@ -549,7 +549,7 @@ Query:
 
 `quiet` is accepted by the shared filter list and is **not** applied on this web route. The page filters quiet customers itself. The phone route does apply `quiet`.
 
-`view=compare` reads one or more earlier years: month totals and coverage, with the same branch, month, item class, and document filters on every year. `against` is one year or several separated by commas, such as `2024,2023,2021`. Allowed values are 2021 through the year before the one on screen. Omit it and the previous year is used. The page calls it from Analysis and from Credits, discount, and years. The response is `{ compare, compares, comparisonYears }`. `compare` is the first year in `compares`, kept for older clients. `compares` is one object per requested year: `{ year, orders, orderTotal, months, classesApplied }`. `comparisonYears` lists every earlier year, including 2021. When the year on screen is 2021 both lists are empty and `compare` is null. `classesApplied` is false when an item class is selected and that earlier year is still the sales-order file, which has no item class. The chart leaves that year off so the years are not shown as the same selection.
+`view=compare` reads one or more other years: month totals and coverage, with the same branch, month, item class, and document filters on every year. `against` is one year or several separated by commas, such as `2024,2023,2021`. Allowed values are every saved year except the year on screen, so 2021 can be compared with 2022 through the current year. Omit it and the previous year is used. When the year on screen is 2021 and `against` is omitted, `compares` is empty. The page calls it from Analysis and from Credits, discount, and years. The response is `{ compare, compares, comparisonYears }`. `compare` is the first year in `compares`, kept for older clients. `compares` is one object per requested year: `{ year, orders, orderTotal, months, classesApplied }`. `comparisonYears` lists every other year. `classesApplied` is false when an item class is selected and that other year is still the sales-order file, which has no item class. The chart leaves that year off so the years are not shown as the same selection. `view=search` with `q` returns up to 8 customers whose name or id matches, across every saved year, with each year’s amount and invoice count.
 
 #### `view=board`
 

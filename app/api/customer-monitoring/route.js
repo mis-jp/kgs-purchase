@@ -8,7 +8,7 @@ import { rememberCustomerMonitoringYear } from "@/lib/customer-monitoring-cache"
 export const dynamic = "force-dynamic";
 
 const NO_STORE = { headers: { "Cache-Control": "no-store" } };
-const VIEWS = new Set(["board", "orders", "customer", "full", "compare", "people"]);
+const VIEWS = new Set(["board", "orders", "customer", "full", "compare", "people", "search"]);
 
 function restrictOrders(orders, access) {
     if (access?.allBranches) return orders;
@@ -345,11 +345,24 @@ export async function GET(request) {
                 creatorClients: shapePeopleClients(clients.creatorClients),
             }, NO_STORE);
         }
+        if (view === "search") {
+            const hits = await MySqlService.searchCustomerProductCustomers({
+                q: searchParams.get("q") || "",
+                allowedBranchIds,
+            });
+            return NextResponse.json({
+                view: "search",
+                customers: hits.map((row) => ({
+                    ...row,
+                    ownCompany: isOwnBranchCustomer({ customerId: row.customerId, customerName: row.customerName }),
+                })),
+            }, NO_STORE);
+        }
         if (view === "compare") {
-            const earlier = comparisonYears(year, now);
-            const priorYears = parseAgainstYears(searchParams.get("against"), earlier);
+            const otherYears = comparisonYears(year, now);
+            const priorYears = parseAgainstYears(searchParams.get("against"), otherYears, year);
             if (!priorYears.length) {
-                return NextResponse.json({ compare: null, compares: [], comparisonYears: [] }, NO_STORE);
+                return NextResponse.json({ compare: null, compares: [], comparisonYears: otherYears }, NO_STORE);
             }
             const compares = (await Promise.all(priorYears.map(async (priorYear) => {
                 try {
@@ -373,7 +386,7 @@ export async function GET(request) {
             return NextResponse.json({
                 compare: compares[0] || null,
                 compares,
-                comparisonYears: earlier,
+                comparisonYears: otherYears,
             }, NO_STORE);
         }
 

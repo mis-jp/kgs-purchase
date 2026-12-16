@@ -49,7 +49,7 @@ export function YearCompare({
     fmtMoney,
     fmtQty,
 }) {
-    const choices = [...earlierYears].sort((a, b) => a - b);
+    const choices = [...earlierYears].sort((a, b) => b - a);
     const byYear = new Map((compares || []).map((row) => [Number(row.year), row]));
     const blocked = selectedYears
         .map((item) => byYear.get(item))
@@ -81,16 +81,16 @@ export function YearCompare({
         onChange?.([...next].sort((a, b) => b - a));
     }
     if (!choices.length) {
-        return <p className="cm-note">{year} is the first year in this module, so there is no earlier year to compare.</p>;
+        return <p className="cm-note">{year} is the only year in this module, so there is no other year to compare.</p>;
     }
-    const selectedLabel = selectedYears.length ? selectedYears.join(", ") : "no earlier year";
+    const selectedLabel = selectedYears.length ? selectedYears.join(", ") : "this year only";
     return (
         <div className="cm-figure-body">
             <p>
-                The filters stay on. Compare {year} with as many earlier years as you want, from 2021 through {year - 1}.
+                The filters stay on. Check every year you want next to {year}. A later year is included the same way as an earlier one.
                 Selling branch, month, item class, and document apply to every year in the chart.
             </p>
-            <div className="cm-jumps" role="group" aria-label="Earlier years">
+            <div className="cm-jumps" role="group" aria-label="Years to compare">
                 {choices.map((item) => (
                     <button
                         key={item}
@@ -102,7 +102,7 @@ export function YearCompare({
                         {item}
                     </button>
                 ))}
-                <button type="button" onClick={() => choose(choices)}>All earlier years</button>
+                <button type="button" onClick={() => choose(choices)}>All other years</button>
                 <button type="button" onClick={() => choose([])}>This year only</button>
             </div>
             {compareLoading ? <p className="cm-note">Loading {selectedLabel}…</p> : null}

@@ -61,6 +61,12 @@ import {
     PRODUCT_LINE_COLUMNS,
     supplyClassMatchValues,
 } from "@/lib/customer-product-report.js";
+import {
+    CLASS_ROLLUP_INSERT,
+    CUSTOMER_ROLLUP_INSERT,
+    ROLLUP_CREATE,
+    personRollupInsert,
+} from "@/lib/customer-product-rollup.js";
 
 const pool = mysql.createPool({
     host: process.env.MYSQL_HOST,
@@ -2966,7 +2972,10 @@ export const MySqlService = {
     },
 
     async ensureCustomerMonitoringTables() {
-        if (MySqlService._customerMonitoringReady) return true;
+        if (MySqlService._customerMonitoringReady) {
+            await this.ensureCustomerRollupTables();
+            return true;
+        }
         await purchasePool.query(`
             CREATE TABLE IF NOT EXISTS cm_orders (
                 order_type VARCHAR(8) NOT NULL,
@@ -3089,7 +3098,15 @@ export const MySqlService = {
                 KEY idx_cm_read_cache_year (sync_year)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
         `);
+        await this.ensureCustomerRollupTables();
         MySqlService._customerMonitoringReady = true;
+        return true;
+    },
+
+    async ensureCustomerRollupTables() {
+        if (MySqlService._customerRollupReady) return true;
+        for (const sql of ROLLUP_CREATE) await purchasePool.query(sql);
+        MySqlService._customerRollupReady = true;
         return true;
     },
 
@@ -3416,6 +3433,100 @@ export const MySqlService = {
         return { where: where.join(" AND "), params };
     },
 
+    productRollupScope({ year, branchIds = [], months = [], allowedBranchIds = null, orderTypes = [], alias = "r" }) {
+        const where = [`${alias}.sync_year = ?`];
+        const params = [Number(year)];
+        const selected = [...new Set(branchIds.map((id) => String(id || "").trim().toUpperCase()).filter(Boolean))];
+        const allowed = allowedBranchIds == null
+            ? null
+            : [...new Set(allowedBranchIds.map((id) => String(id || "").trim().toUpperCase()).filter(Boolean))];
+        let limit = null;
+        if (allowed && selected.length) limit = selected.filter((id) => allowed.includes(id));
+        else if (allowed) limit = allowed;
+        else if (selected.length) limit = selected;
+        if (limit && !limit.length) where.push("1 = 0");
+        else if (limit?.length) {
+            where.push(`${alias}.branch_id IN (${limit.map(() => "?").join(",")})`);
+            params.push(...limit);
+        }
+        const monthNums = [...new Set(months.map((value) => String(value || "").slice(-2)).filter((value) => /^\d{2}$/.test(value)))];
+        if (monthNums.length) {
+            where.push(`${alias}.sync_month IN (${monthNums.map(() => "?").join(",")})`);
+            params.push(...monthNums.map(Number));
+        }
+        const types = [...new Set(orderTypes.map((value) => orderTypeKind(value)).filter(Boolean))];
+        if (types.length) {
+            where.push(`${alias}.order_type IN (${types.map(() => "?").join(",")})`);
+            params.push(...types);
+        }
+        return { where: where.join(" AND "), params };
+    },
+
+    /** Customer names across every saved year, for the global search dropdown. */
+    async searchCustomerProductCustomers({ q, allowedBranchIds = null, limit = 8 } = {}) {
+        const needle = String(q || "").trim();
+        if (needle.length < 2) return [];
+        await this.ensureCustomerRollupTables();
+        const like = `%${needle.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+        const where = ["(r.customer_name LIKE ? ESCAPE '\\\\' OR r.customer_key LIKE ? ESCAPE '\\\\')"];
+        const params = [like, like];
+        if (allowedBranchIds) {
+            const ids = [...new Set(allowedBranchIds.map((id) => String(id || "").trim().toUpperCase()).filter(Boolean))];
+            if (!ids.length) return [];
+            where.push(`r.branch_id IN (${ids.map(() => "?").join(",")})`);
+            params.push(...ids);
+        }
+        const whereSql = where.join(" AND ");
+        const [top] = await purchasePool.query(
+            `SELECT r.customer_key AS customerId,
+                    MAX(r.customer_name) AS customerName,
+                    SUM(r.line_total) AS orderTotal
+             FROM cm_customer_month r
+             WHERE ${whereSql}
+             GROUP BY r.customer_key
+             ORDER BY orderTotal DESC
+             LIMIT ?`,
+            [...params, Math.min(12, Math.max(1, Number(limit) || 8))]
+        );
+        if (!top.length) return [];
+        const keys = top.map((row) => row.customerId);
+        const [byYear] = await purchasePool.query(
+            `SELECT r.customer_key AS customerId,
+                    r.sync_year AS year,
+                    SUM(r.line_total) AS orderTotal,
+                    SUM(r.invoices) AS orders,
+                    DATE_FORMAT(MAX(r.last_date), '%Y-%m-%d') AS lastOrderDate
+             FROM cm_customer_month r
+             WHERE r.customer_key IN (${keys.map(() => "?").join(",")})
+               AND ${whereSql}
+             GROUP BY r.customer_key, r.sync_year
+             ORDER BY r.sync_year`,
+            [...keys, ...params]
+        );
+        const yearsByCustomer = new Map();
+        for (const row of byYear) {
+            const list = yearsByCustomer.get(row.customerId) || [];
+            list.push({
+                year: Number(row.year),
+                orderTotal: Math.round((Number(row.orderTotal) || 0) * 100) / 100,
+                orders: Number(row.orders) || 0,
+                lastOrderDate: String(row.lastOrderDate || "").slice(0, 10),
+            });
+            yearsByCustomer.set(row.customerId, list);
+        }
+        return top.map((row) => {
+            const years = yearsByCustomer.get(row.customerId) || [];
+            const latest = years[years.length - 1] || null;
+            return {
+                customerId: row.customerId,
+                customerName: row.customerName || "",
+                orderTotal: Math.round((Number(row.orderTotal) || 0) * 100) / 100,
+                years,
+                latestYear: latest?.year || null,
+            };
+        });
+    },
+
     async customerProductYearReady(year) {
         await this.ensureCustomerMonitoringTables();
         const [rows] = await purchasePool.query(
@@ -3534,6 +3645,19 @@ export const MySqlService = {
                 clearCustomerMonitoringYear(savedYear);
                 await this.clearCustomerMonitoringReadCache(savedYear);
             }
+            try {
+                await this.rebuildCustomerProductRollup(startDate, endDate);
+            } catch (rollErr) {
+                console.warn("[Customer Monitoring rollup]", rollErr.message);
+                try {
+                    await purchasePool.query(
+                        `DELETE FROM cm_roll_years WHERE sync_year BETWEEN ? AND ?`,
+                        [startYear, endYear]
+                    );
+                } catch (clearErr) {
+                    console.warn("[Customer Monitoring rollup] clear", clearErr.message);
+                }
+            }
             return { lines: rows.length, syncedAt: now.toISOString() };
         } catch (err) {
             await connection.rollback();
@@ -3618,12 +3742,241 @@ export const MySqlService = {
         });
     },
 
+    async productRollupReady(year) {
+        try {
+            await this.ensureCustomerRollupTables();
+            const fingerprint = await this.customerMonitoringFingerprint(year);
+            const [rows] = await purchasePool.query(
+                `SELECT fingerprint FROM cm_roll_years WHERE sync_year = ?`,
+                [year]
+            );
+            return rows[0]?.fingerprint === fingerprint;
+        } catch (err) {
+            console.warn("[Customer Monitoring rollup] ready", err.message);
+            return false;
+        }
+    },
+
+    async rebuildCustomerProductRollup(startDate, endDate) {
+        await this.ensureCustomerRollupTables();
+        const startKey = Number(String(startDate).slice(0, 4)) * 100 + Number(String(startDate).slice(5, 7));
+        const endKey = Number(String(endDate).slice(0, 4)) * 100 + Number(String(endDate).slice(5, 7));
+        const connection = await purchasePool.getConnection();
+        try {
+            await connection.beginTransaction();
+            for (const table of ["cm_customer_month", "cm_person_month", "cm_class_month"]) {
+                await connection.query(
+                    `DELETE FROM ${table} WHERE (sync_year * 100 + sync_month) BETWEEN ? AND ?`,
+                    [startKey, endKey]
+                );
+            }
+            await connection.query(CUSTOMER_ROLLUP_INSERT, [startDate, endDate]);
+            await connection.query(personRollupInsert("salesperson"), ["S", startDate, endDate]);
+            await connection.query(personRollupInsert("created_by"), ["C", startDate, endDate]);
+            await connection.query(CLASS_ROLLUP_INSERT, [startDate, endDate]);
+            await connection.commit();
+        } catch (err) {
+            await connection.rollback();
+            throw err;
+        } finally {
+            connection.release();
+        }
+        const startYear = Number(String(startDate).slice(0, 4));
+        const endYear = Number(String(endDate).slice(0, 4));
+        for (let year = startYear; year <= endYear; year += 1) {
+            const fingerprint = await this.customerMonitoringFingerprint(year);
+            await purchasePool.query(
+                `INSERT INTO cm_roll_years (sync_year, fingerprint, built_at) VALUES (?, ?, ?)
+                 ON DUPLICATE KEY UPDATE fingerprint = VALUES(fingerprint), built_at = VALUES(built_at)`,
+                [year, fingerprint, new Date()]
+            );
+        }
+    },
+
+    async readPeopleClientsFromRollup({ year, branchIds = [], months = [], allowedBranchIds = null, orderTypes = [] }) {
+        const filtered = this.productRollupScope({ year, branchIds, months, allowedBranchIds, orderTypes });
+        const sql = (kind) => purchasePool.query(
+            `SELECT MAX(r.person_name) AS person,
+                    r.customer_key AS customerId,
+                    MAX(r.customer_name) AS customerName,
+                    SUM(r.invoices) AS orders,
+                    SUM(r.line_total) AS orderTotal
+             FROM cm_person_month r
+             WHERE ${filtered.where} AND r.kind = ?
+             GROUP BY r.person_key, r.customer_key`,
+            [...filtered.params, kind]
+        ).then((result) => result[0]);
+        const [salespersonClients, creatorClients] = await Promise.all([sql("S"), sql("C")]);
+        return { salespersonClients, creatorClients };
+    },
+
+    async readProductBoardFromRollup({ year, branchIds = [], months = [], allowedBranchIds = null, orderTypes = [], includeClients = true }) {
+        const filtered = this.productRollupScope({ year, branchIds, months, allowedBranchIds, orderTypes });
+        const open = this.productRollupScope({ year, allowedBranchIds });
+        const typeScope = this.productRollupScope({ year, branchIds, months, allowedBranchIds });
+        const classScope = this.productRollupScope({ year, branchIds, months, allowedBranchIds, alias: "c" });
+        const sameScope = (left, right) => left.where === right.where && JSON.stringify(left.params) === JSON.stringify(right.params);
+        const openMatches = sameScope(open, filtered);
+        const typeMatches = sameScope(typeScope, filtered);
+        const customerSql = `SELECT r.customer_key AS customerId,
+                MAX(r.customer_name) AS customerName,
+                '' AS customerStatus,
+                SUM(r.invoices) AS orders,
+                SUM(r.line_total) AS orderTotal,
+                SUM(r.qty) AS orderedQty,
+                DATE_FORMAT(MAX(r.last_date), '%Y-%m-%d') AS lastOrderDate,
+                DATE_FORMAT(MIN(r.first_date), '%Y-%m-%d') AS firstOrderDate,
+                GROUP_CONCAT(DISTINCT r.branch_id ORDER BY r.branch_id SEPARATOR ',') AS branches,
+                GROUP_CONCAT(DISTINCT r.order_type ORDER BY r.order_type SEPARATOR ',') AS orderTypes
+             FROM cm_customer_month r
+             WHERE ${filtered.where}
+             GROUP BY r.customer_key
+             ORDER BY orderTotal DESC`;
+        const namesSql = (kind) => `SELECT r.customer_key AS customerId,
+                GROUP_CONCAT(DISTINCT r.person_name ORDER BY r.person_name SEPARATOR ', ') AS names
+             FROM cm_person_month r
+             WHERE ${filtered.where} AND r.kind = ?
+             GROUP BY r.customer_key`;
+        const branchSql = (scope) => `SELECT r.branch_id AS branchId,
+                MAX(r.branch_name) AS branchName,
+                SUM(r.invoices) AS orders,
+                COUNT(DISTINCT r.customer_key) AS customers,
+                SUM(r.line_total) AS orderTotal,
+                SUM(r.qty) AS orderedQty
+             FROM cm_customer_month r
+             WHERE ${scope.where}
+             GROUP BY r.branch_id
+             ORDER BY orderTotal DESC`;
+        const monthSql = (scope) => `SELECT CONCAT(r.sync_year, '-', LPAD(r.sync_month, 2, '0')) AS month,
+                SUM(r.invoices) AS orders,
+                SUM(r.line_total) AS orderTotal,
+                SUM(r.qty) AS orderedQty
+             FROM cm_customer_month r
+             WHERE ${scope.where}
+             GROUP BY r.sync_year, r.sync_month`;
+        const personSql = (kind) => `SELECT MAX(r.person_name) AS person,
+                SUM(r.invoices) AS orders,
+                COUNT(DISTINCT r.customer_key) AS customers,
+                SUM(r.line_total) AS orderTotal,
+                SUM(r.discount_amount) AS discountAmount
+             FROM cm_person_month r
+             WHERE ${filtered.where} AND r.kind = ?
+             GROUP BY r.person_key
+             ORDER BY orderTotal DESC`;
+        const documentSql = (scope) => `SELECT r.order_type AS orderType,
+                SUM(r.invoices) AS orders,
+                SUM(r.line_total) AS orderTotal
+             FROM cm_customer_month r
+             WHERE ${scope.where}
+             GROUP BY r.order_type`;
+        const branchFiltered = purchasePool.query(branchSql(filtered), filtered.params).then((result) => result[0]);
+        const monthFiltered = purchasePool.query(monthSql(filtered), filtered.params).then((result) => result[0]);
+        const documentsQuery = purchasePool.query(documentSql(filtered), filtered.params).then((result) => result[0]);
+        const [customers, sellerNames, creatorNames, branches, branchTotals, monthRows, yearMonths, coverage, itemClassRows, orderTypeRows, salespeople, discountRows, documents, creators, salespersonClients, creatorClients] = await Promise.all([
+            purchasePool.query(customerSql, filtered.params).then((result) => result[0]),
+            purchasePool.query(namesSql("S"), [...filtered.params, "S"]).then((result) => result[0]),
+            purchasePool.query(namesSql("C"), [...filtered.params, "C"]).then((result) => result[0]),
+            openMatches ? branchFiltered : purchasePool.query(branchSql(open), open.params).then((result) => result[0]),
+            branchFiltered,
+            monthFiltered,
+            openMatches ? monthFiltered : purchasePool.query(monthSql(open), open.params).then((result) => result[0]),
+            purchasePool.query(
+                `SELECT sync_month AS month, invoice_count AS orders, line_count AS lineCount,
+                        DATE_FORMAT(checked_at, '%Y-%m-%dT%H:%i:%s') AS syncedAt
+                 FROM cm_product_months
+                 WHERE sync_year = ?
+                 ORDER BY sync_month`,
+                [year]
+            ).then((result) => result[0]),
+            purchasePool.query(
+                `SELECT MAX(c.item_class) AS itemClass, SUM(c.line_count) AS \`lines\`, SUM(c.line_total) AS orderTotal
+                 FROM cm_class_month c
+                 WHERE ${classScope.where} AND TRIM(c.item_class) <> ''
+                 GROUP BY c.item_key
+                 ORDER BY orderTotal DESC`,
+                classScope.params
+            ).then((result) => result[0]),
+            typeMatches
+                ? documentsQuery.then((rows) => [...rows].sort((a, b) => (Number(b.orderTotal) || 0) - (Number(a.orderTotal) || 0)))
+                : purchasePool.query(documentSql(typeScope), typeScope.params).then((result) => result[0].sort((a, b) => (Number(b.orderTotal) || 0) - (Number(a.orderTotal) || 0))),
+            purchasePool.query(personSql("S"), [...filtered.params, "S"]).then((result) => result[0]),
+            purchasePool.query(
+                `SELECT SUM(r.discount_amount) AS discountAmount,
+                        SUM(r.discounted_lines) AS discountedLines,
+                        SUM(r.line_total) AS orderTotal
+                 FROM cm_customer_month r
+                 WHERE ${filtered.where}`,
+                filtered.params
+            ).then((result) => result[0]),
+            documentsQuery,
+            purchasePool.query(personSql("C"), [...filtered.params, "C"]).then((result) => result[0]),
+            includeClients
+                ? purchasePool.query(
+                    `SELECT MAX(r.person_name) AS person, r.customer_key AS customerId, MAX(r.customer_name) AS customerName,
+                            SUM(r.invoices) AS orders, SUM(r.line_total) AS orderTotal
+                     FROM cm_person_month r
+                     WHERE ${filtered.where} AND r.kind = 'S'
+                     GROUP BY r.person_key, r.customer_key`,
+                    filtered.params
+                ).then((result) => result[0])
+                : [],
+            includeClients
+                ? purchasePool.query(
+                    `SELECT MAX(r.person_name) AS person, r.customer_key AS customerId, MAX(r.customer_name) AS customerName,
+                            SUM(r.invoices) AS orders, SUM(r.line_total) AS orderTotal
+                     FROM cm_person_month r
+                     WHERE ${filtered.where} AND r.kind = 'C'
+                     GROUP BY r.person_key, r.customer_key`,
+                    filtered.params
+                ).then((result) => result[0])
+                : [],
+        ]);
+        const sellerByCustomer = new Map((sellerNames || []).map((row) => [row.customerId, row.names || ""]));
+        const creatorByCustomer = new Map((creatorNames || []).map((row) => [row.customerId, row.names || ""]));
+        const namedCustomers = (customers || []).map((row) => ({
+            ...row,
+            salespeople: sellerByCustomer.get(row.customerId) || "",
+            createdBy: creatorByCustomer.get(row.customerId) || "",
+        }));
+        const discount = discountRows[0] || null;
+        const total = Number(discount?.orderTotal) || 0;
+        const salespersonNamed = (salespeople || []).reduce((sum, row) => sum + (Number(row.orderTotal) || 0), 0);
+        const createdByNamed = (creators || []).reduce((sum, row) => sum + (Number(row.orderTotal) || 0), 0);
+        return {
+            customers: namedCustomers,
+            branches,
+            branchTotals,
+            months: monthRows,
+            yearMonths,
+            coverage,
+            itemClasses: itemClassRows,
+            orderTypes: orderTypeRows,
+            salespeople: (salespeople || []).map((row) => ({ ...row, salesperson: row.person || row.salesperson })),
+            creators: (creators || []).map((row) => ({ ...row, createdBy: row.person || row.createdBy })),
+            salespersonClients,
+            creatorClients,
+            peopleCoverage: {
+                salespersonNamed,
+                salespersonBlank: total - salespersonNamed,
+                createdByNamed,
+                createdByBlank: total - createdByNamed,
+                orderTotal: total,
+            },
+            discount,
+            documents,
+            source: "CM",
+        };
+    },
+
     async getCustomerMonitoringPeopleClients({ year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [] }) {
         const parts = customerMonitoringCacheParts({ branchIds, months, allowedBranchIds, itemClasses, orderTypes });
         return this.withCustomerMonitoringCache(year, "people", parts, async () => {
             await this.ensureCustomerMonitoringTables();
             if (!(await this.customerProductYearReady(year))) {
                 return { salespersonClients: [], creatorClients: [] };
+            }
+            if (!itemClasses.length && await this.productRollupReady(year)) {
+                return this.readPeopleClientsFromRollup({ year, branchIds, months, allowedBranchIds, orderTypes });
             }
             const filtered = this.productLineScope({ year, branchIds, months, allowedBranchIds, itemClasses, orderTypes });
             const personClientsSql = (column) => `SELECT MAX(TRIM(p.${column})) AS person,
@@ -3642,7 +3995,21 @@ export const MySqlService = {
         });
     },
 
-    async getCustomerProductBoard({ year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [], includeClients = true }) {
+    async getCustomerProductBoard(options = {}) {
+        await this.ensureCustomerMonitoringTables();
+        if (!(options.itemClasses || []).length) {
+            try {
+                if (await this.productRollupReady(options.year)) {
+                    return await this.readProductBoardFromRollup(options);
+                }
+            } catch (err) {
+                console.warn("[Customer Monitoring rollup] read", err.message);
+            }
+        }
+        return this.scanCustomerProductBoard(options);
+    },
+
+    async scanCustomerProductBoard({ year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [], includeClients = true }) {
         await this.ensureCustomerMonitoringTables();
         const filtered = this.productLineScope({ year, branchIds, months, allowedBranchIds, itemClasses, orderTypes });
         const open = this.productLineScope({ year, allowedBranchIds });
@@ -4054,12 +4421,12 @@ export const MySqlService = {
             .filter((line) => isSupplyClass(line.itemClass));
     },
 
-    /** Months and coverage only. Last-year compare does not need the customer rollup. */
+    /** Months and branches for the year chart. Uses the saved customer summary when no item class is selected. */
     async getCustomerMonitoringMonthRollup(options = {}) {
         const { year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [] } = options;
         return this.withCustomerMonitoringCache(
             year,
-            "rollup",
+            "month-roll",
             customerMonitoringCacheParts({ branchIds, months, allowedBranchIds, itemClasses, orderTypes }),
             () => this.computeCustomerMonitoringMonthRollup(options)
         );
@@ -4068,6 +4435,43 @@ export const MySqlService = {
     async computeCustomerMonitoringMonthRollup({ year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [] }) {
         await this.ensureCustomerMonitoringTables();
         if (await this.customerProductYearReady(year)) {
+            if (!(itemClasses || []).length && await this.productRollupReady(year)) {
+                const filtered = this.productRollupScope({ year, branchIds, months, allowedBranchIds, orderTypes });
+                const [monthRows, coverage, branchRows] = await Promise.all([
+                    purchasePool.query(
+                        `SELECT CONCAT(r.sync_year, '-', LPAD(r.sync_month, 2, '0')) AS month,
+                                SUM(r.invoices) AS orders,
+                                SUM(r.line_total) AS orderTotal,
+                                SUM(r.qty) AS orderedQty
+                         FROM cm_customer_month r
+                         WHERE ${filtered.where}
+                         GROUP BY r.sync_year, r.sync_month`,
+                        filtered.params
+                    ).then((result) => result[0]),
+                    purchasePool.query(
+                        `SELECT sync_month AS month, invoice_count AS orders, line_count AS lineCount,
+                                DATE_FORMAT(checked_at, '%Y-%m-%dT%H:%i:%s') AS syncedAt
+                         FROM cm_product_months
+                         WHERE sync_year = ?
+                         ORDER BY sync_month`,
+                        [year]
+                    ).then((result) => result[0]),
+                    purchasePool.query(
+                        `SELECT r.branch_id AS branchId,
+                                MAX(r.branch_name) AS branchName,
+                                SUM(r.invoices) AS orders,
+                                COUNT(DISTINCT r.customer_key) AS customers,
+                                SUM(r.line_total) AS orderTotal,
+                                SUM(r.qty) AS orderedQty
+                         FROM cm_customer_month r
+                         WHERE ${filtered.where}
+                         GROUP BY r.branch_id
+                         ORDER BY orderTotal DESC`,
+                        filtered.params
+                    ).then((result) => result[0]),
+                ]);
+                return { months: monthRows, coverage, branches: branchRows, source: "CM" };
+            }
             const filtered = this.productLineScope({ year, branchIds, months, allowedBranchIds, itemClasses, orderTypes });
             const [monthRows, coverage, branchRows] = await Promise.all([
                 purchasePool.query(
@@ -4144,6 +4548,13 @@ export const MySqlService = {
     async getCustomerMonitoringBoard(options = {}) {
         const includeClients = options.includeClients !== false;
         const { year, branchIds = [], months = [], allowedBranchIds = null, itemClasses = [], orderTypes = [] } = options;
+        if (!(itemClasses || []).length && await this.productRollupReady(year)) {
+            try {
+                return await this.readProductBoardFromRollup({ year, branchIds, months, allowedBranchIds, orderTypes, includeClients });
+            } catch (err) {
+                console.warn("[Customer Monitoring rollup] read", err.message);
+            }
+        }
         return this.withCustomerMonitoringCache(
             year,
             "board",

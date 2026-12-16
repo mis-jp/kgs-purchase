@@ -233,8 +233,20 @@
     cursor: pointer;
 }
 
-.cm-search-results button:hover {
+.cm-search-results button:hover,
+.cm-search-results button:focus-visible {
     background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
+}
+
+.cm-year-use {
+    margin-left: auto;
+    border: 0;
+    background: transparent;
+    color: var(--accent-primary);
+    font-size: 0.75rem;
+    font-weight: 700;
+    cursor: pointer;
+    flex: 0 0 auto;
 }
 
 .cm-search-results span,
