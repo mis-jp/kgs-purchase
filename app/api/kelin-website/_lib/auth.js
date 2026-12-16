@@ -1,4 +1,4 @@
-import { SignJWT, jwtVerify } from 'jose';
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { query } from './db';
 
@@ -6,20 +6,44 @@ const COOKIE_NAME = 'kelin_website_admin_session';
 const TEN_YEARS_SECONDS = 60 * 60 * 24 * 365 * 10;
 
 function getSecret() {
-  const secret =
+  return (
     process.env.KELIN_WEBSITE_JWT_SECRET ||
     process.env.ADMIN_JWT_SECRET ||
     process.env.SYNC_SECRET ||
-    'kelin-website-admin-dev-secret';
-  return new TextEncoder().encode(secret);
+    'kelin-website-admin-dev-secret'
+  );
 }
 
 function getApiKey() {
-  return (
-    process.env.KELIN_WEBSITE_API_KEY ||
-    process.env.SYNC_SECRET ||
-    ''
-  );
+  return process.env.KELIN_WEBSITE_API_KEY || process.env.SYNC_SECRET || '';
+}
+
+function b64url(input) {
+  return Buffer.from(input).toString('base64url');
+}
+
+function signJwt(payload) {
+  const header = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const body = b64url(JSON.stringify(payload));
+  const sig = crypto.createHmac('sha256', getSecret()).update(`${header}.${body}`).digest('base64url');
+  return `${header}.${body}.${sig}`;
+}
+
+function verifyJwt(token) {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) return null;
+  const [header, body, sig] = parts;
+  const expected = crypto.createHmac('sha256', getSecret()).update(`${header}.${body}`).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    if (payload.exp && Number(payload.exp) * 1000 < Date.now()) return null;
+    return payload;
+  } catch {
+    return null;
+  }
 }
 
 export async function verifyAdminCredentials(username, password) {
@@ -35,15 +59,14 @@ export async function verifyAdminCredentials(username, password) {
 }
 
 export async function createAdminToken(user) {
-  return new SignJWT({
+  const now = Math.floor(Date.now() / 1000);
+  return signJwt({
     sub: String(user.id),
     username: user.username,
     email: user.email || '',
-  })
-    .setProtectedHeader({ alg: 'HS256' })
-    .setIssuedAt()
-    .setExpirationTime(`${TEN_YEARS_SECONDS}s`)
-    .sign(getSecret());
+    iat: now,
+    exp: now + TEN_YEARS_SECONDS,
+  });
 }
 
 export function adminCookieOptions(maxAge = TEN_YEARS_SECONDS) {
@@ -71,23 +94,18 @@ export async function getAdminFromRequest(request) {
   const auth = request.headers.get('authorization') || '';
   const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
   const cookieHeader = request.headers.get('cookie') || '';
-  const cookieMatch = cookieHeader.match(
-    new RegExp(`(?:^|;\\s*)${COOKIE_NAME}=([^;]+)`)
-  );
+  const cookieMatch = cookieHeader.match(new RegExp(`(?:^|;\\s*)${COOKIE_NAME}=([^;]+)`));
   const token = bearer || (cookieMatch ? decodeURIComponent(cookieMatch[1]) : '');
   if (!token) return null;
 
-  try {
-    const { payload } = await jwtVerify(token, getSecret());
-    return {
-      id: Number(payload.sub),
-      username: payload.username,
-      email: payload.email,
-      via: 'jwt',
-    };
-  } catch {
-    return null;
-  }
+  const payload = verifyJwt(token);
+  if (!payload) return null;
+  return {
+    id: Number(payload.sub),
+    username: payload.username,
+    email: payload.email,
+    via: 'jwt',
+  };
 }
 
 export async function requireAdmin(request) {

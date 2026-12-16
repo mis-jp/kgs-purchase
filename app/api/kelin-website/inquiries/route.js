@@ -102,6 +102,22 @@ export async function POST(request) {
       id: result.insertId,
       pendingCount,
       exportThresholdReached: pendingCount >= 100 && pendingCount % 100 === 0,
+      inquiry: {
+        id: result.insertId,
+        name,
+        email,
+        company,
+        address,
+        country_code: countryCode,
+        phone,
+        subject,
+        message,
+        inquiry_type: inquiryType,
+        product_name: productName,
+        page_source: pageSource,
+        page_url: pageUrl,
+        reply_token: replyToken,
+      },
     });
   } catch (error) {
     console.error('[kelin-website] create inquiry failed:', error);

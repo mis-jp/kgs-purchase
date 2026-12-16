@@ -16,6 +16,8 @@ const PUBLIC_PATHS = [
     // R&D Management uses its own auth (auth_login / auth_kelin_exchange).
     // Allow the path at the edge; RD route handlers still enforce RD sessions.
     "/api/rd-management",
+    // Kelin website inquiry CMS uses its own admin JWT / API key.
+    "/api/kelin-website",
     "/sitemap.xml",
     "/robots.txt",
 ];

@@ -12,6 +12,12 @@ export async function POST(request, { params }) {
     const { id } = await params;
     const body = await request.json();
     const reply = (body.reply || '').trim();
+    const messageId = String(body.messageId || '').trim();
+
+    if (!reply && messageId) {
+      await query('UPDATE inquiries SET last_outbound_message_id = ? WHERE id = ?', [messageId, id]);
+      return jsonOk({ ok: true, id: Number(id), messageId });
+    }
 
     if (!reply) return jsonError('Reply message is required', 400);
 
@@ -47,11 +53,15 @@ export async function POST(request, { params }) {
       [id]
     );
 
+    if (messageId) {
+      await query('UPDATE inquiries SET last_outbound_message_id = ? WHERE id = ?', [messageId, id]);
+    }
+
+    const fresh = await query('SELECT * FROM inquiries WHERE id = ? LIMIT 1', [id]);
     return jsonOk({
       ok: true,
       replyToken,
-      emailSent: false,
-      note: 'Reply saved in db_purchase. Email sending remains on the public website app.',
+      inquiry: fresh[0] || inquiry,
       messages,
     });
   } catch (error) {
