@@ -1063,6 +1063,22 @@ export const MySqlService = {
     },
 
     /** Local headers still marked Open, so their Acumatica status can be rechecked. */
+    async listExistingPurchaseOrderNbrs(orderNbrs = []) {
+        const nbrs = [...new Set(
+            (orderNbrs || []).map((nbr) => String(nbr || "").trim()).filter(Boolean)
+        )].slice(0, 500);
+        if (!nbrs.length) return [];
+        const [rows] = await purchasePool.query(
+            `SELECT TRIM(order_nbr) AS orderNbr
+             FROM purchase_history
+             WHERE order_nbr IN (${nbrs.map(() => "?").join(",")})`,
+            nbrs
+        );
+        return [...new Set(
+            (rows || []).map((row) => String(row.orderNbr || "").trim()).filter(Boolean)
+        )];
+    },
+
     async listPurchaseOrderNbrsByStatus(status = "Open", sinceDate = "2024-01-01") {
         const since = String(sinceDate || "").slice(0, 10);
         const params = [status];

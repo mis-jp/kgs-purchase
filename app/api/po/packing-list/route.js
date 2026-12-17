@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getActiveCompanyFromRequest, getPoCredentialFromRequest } from "@/lib/session-store";
 import { getSystemAcumaticaCredential } from "@/lib/acumatica-system-auth";
 import { isAcumaticaUnauthorized } from "@/lib/acumatica-retry";
-import { refreshPurchaseOrdersByNumbers } from "@/lib/po-live-sync";
+import { copyMissingRecentPurchaseOrders, refreshPurchaseOrdersByNumbers } from "@/lib/po-live-sync";
 import {
     constrainBranchParam,
     emptyRestrictedPayload,
@@ -20,6 +20,9 @@ export const dynamic = "force-dynamic";
 const NO_STORE = { headers: { "Cache-Control": "no-store" } };
 const MAX_ORDER_NBRS = 200;
 const PO_NBR_SEARCH = /^[A-Za-z]{2,}\d{3,}$/;
+const RECENT_COPY_TTL_MS = 60_000;
+let recentCopyAt = 0;
+let recentCopyInflight = null;
 
 /**
  * Copy the named POs from Acumatica before reading MySQL.
@@ -53,6 +56,47 @@ async function refreshOrdersFromAcumatica(request, orderNbrs) {
         }
     }
     return 0;
+}
+
+/**
+ * Packing List reads MySQL. A new PO stays hidden until that copy includes it.
+ * Before the order list loads, copy any purchase order from the last 7 days
+ * that Acumatica has and MySQL does not.
+ */
+async function copyMissingRecentOrders(request) {
+    if (recentCopyInflight) return recentCopyInflight;
+    if (Date.now() - recentCopyAt < RECENT_COPY_TTL_MS) return 0;
+
+    recentCopyInflight = (async () => {
+        const creds = [];
+        const userCred = getPoCredentialFromRequest(request);
+        if (userCred && userCred !== "__bypass__") creds.push(userCred);
+        try {
+            const systemCred = await getSystemAcumaticaCredential();
+            if (systemCred && systemCred !== "__bypass__" && !creds.includes(systemCred)) creds.push(systemCred);
+        } catch (err) {
+            console.warn("[PO Packing List] Acumatica session unavailable:", err?.message || err);
+        }
+        for (const cred of creds) {
+            try {
+                const result = await copyMissingRecentPurchaseOrders(cred, { maxPages: 12 });
+                recentCopyAt = Date.now();
+                if (result.saved) {
+                    console.log(`[PO Packing List] Copied ${result.saved} missing recent purchase order(s).`);
+                }
+                return result.saved || 0;
+            } catch (err) {
+                if (isAcumaticaUnauthorized(err)) continue;
+                console.warn("[PO Packing List] recent PO copy skipped:", err?.message || err);
+                return 0;
+            }
+        }
+        return 0;
+    })().finally(() => {
+        recentCopyInflight = null;
+    });
+
+    return recentCopyInflight;
 }
 
 /**
@@ -213,6 +257,7 @@ export async function GET(request) {
                 await refreshOrdersFromAcumatica(request, requestedNbrs);
             }
         } else {
+            await copyMissingRecentOrders(request);
             const search = (sp.get("search") || "").trim();
             if (PO_NBR_SEARCH.test(search)) await refreshOrdersFromAcumatica(request, [search]);
         }
