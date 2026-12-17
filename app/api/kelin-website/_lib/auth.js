@@ -82,6 +82,23 @@ export function adminCookieOptions(maxAge = TEN_YEARS_SECONDS) {
 export { COOKIE_NAME };
 
 export async function getAdminFromRequest(request) {
+  const auth = request.headers.get('authorization') || '';
+  const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const cookieHeader = request.headers.get('cookie') || '';
+  const cookieMatch = cookieHeader.match(new RegExp(`(?:^|;\\s*)${COOKIE_NAME}=([^;]+)`));
+  const token = bearer || (cookieMatch ? decodeURIComponent(cookieMatch[1]) : '');
+  if (token) {
+    const payload = verifyJwt(token);
+    if (payload) {
+      return {
+        id: Number(payload.sub),
+        username: payload.username,
+        email: payload.email,
+        via: 'jwt',
+      };
+    }
+  }
+
   const apiKey = getApiKey();
   const headerKey =
     request.headers.get('x-kelin-website-key') ||
@@ -91,21 +108,7 @@ export async function getAdminFromRequest(request) {
     return { id: 0, username: 'service', email: '', via: 'api-key' };
   }
 
-  const auth = request.headers.get('authorization') || '';
-  const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-  const cookieHeader = request.headers.get('cookie') || '';
-  const cookieMatch = cookieHeader.match(new RegExp(`(?:^|;\\s*)${COOKIE_NAME}=([^;]+)`));
-  const token = bearer || (cookieMatch ? decodeURIComponent(cookieMatch[1]) : '');
-  if (!token) return null;
-
-  const payload = verifyJwt(token);
-  if (!payload) return null;
-  return {
-    id: Number(payload.sub),
-    username: payload.username,
-    email: payload.email,
-    via: 'jwt',
-  };
+  return null;
 }
 
 export async function requireAdmin(request) {
